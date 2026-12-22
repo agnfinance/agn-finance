@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f5c4d">
+  <title>AGN FINANCE</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header id="barre">
+    <button id="retour" class="icone" aria-label="Retour" hidden>&#8592;</button>
+    <img id="logo-ent" src="icon.svg" alt="" hidden>
+    <div id="titre">AGN FINANCE</div>
+    <button id="etat-reseau" class="pastille" aria-label="Synchroniser">…</button>
+  </header>
+  <div id="bandeau-test" hidden></div>
+  <div id="bandeau-licence" hidden></div>
+  <main id="vue" aria-live="polite"></main>
+  <div id="toast" role="status" hidden></div>
+  <div id="impression" aria-hidden="true"></div>
+  <script src="config.js"></script>
+  <script src="csp.js"></script>
+  <script src="calcul.js"></script>
+  <script src="lib/qrcode.js"></script>
+  <script src="reprise.js"></script>
+  <script src="app.js"></script>
+  <script src="ecran_reprise.js"></script>
+  <script src="ecran_test.js"></script>
+</body>
+</html>
