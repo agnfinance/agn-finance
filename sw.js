@@ -1,5 +1,5 @@
 /* Service worker : garde l'application disponible sans réseau. Les appels au serveur ne sont jamais mis en cache. */
-const VERSION = 'agn-web-v6.0.8';
+const VERSION = 'agn-web-v6.0.9';
 const FICHIERS = ['./', './index.html', './styles.css', './config.js', './csp.js', './calcul.js', './rubriques.js', './reprise.js', './lib/qrcode.js', './lib/firebase-app-compat.js', './lib/firebase-messaging-compat.js', './app.js', './ecran_reprise.js', './ecran_test.js',
   './espace.html', './espace.js', './tontine.html', './tontine.js', './portail.html', './portail.js', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png'];
 

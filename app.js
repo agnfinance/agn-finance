@@ -2,7 +2,7 @@
 'use strict';
 
 const CFG = window.AGN_CONFIG || { agences: [] };
-const VERSION_APP = '6.0.8';
+const VERSION_APP = '6.0.9';
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (n) => agnMontant(n);
@@ -679,7 +679,7 @@ function lignesRecu(r) {
   L.push(['l', r.type === 'COTISATION' || r.type === 'ACOMPTE_CARNET' || r.type === 'FRAIS_OUVERTURE' || r.type === 'FRAIS_CARNET' ? 'Collecteur' : 'Agent', `${r.code_collecteur || ''}`]);
   if (r.qr && !r.sans_qr && qrAgence()) L.push(['qr', r.qr]);   // v5.56 : QR au choix par format (jamais retiré d'un duplicata)
   L.push(['c', 'Merci de votre confiance']);
-  return L;
+  return a.recu_solde_epargne === false ? L.filter((l) => l[1] !== 'Solde épargne') : L;   // v6.09 : un seul endroit pour tous les formats et duplicatas
 }
 
 function recuHtml(r, mode) {
@@ -5248,6 +5248,7 @@ VUES.produit = () => {
 };
 
 const LIBELLE_PARAMETRE = {
+  recu_solde_epargne: 'Afficher le solde épargne sur les reçus',
   commission_rythme: 'Commission des cartes de plusieurs mois',
   pin_depart_mode: 'Code PIN de départ : mode (FIXE ou HASARD)', pin_depart_code: 'Code PIN de départ en mode FIXE (4 chiffres)',
   pin_reinit_chef: 'Code PIN client : le chef peut en générer un', pin_reinit_caissier: 'Code PIN client : le caissier peut en générer un', pin_reinit_collecteur: 'Code PIN client : le collecteur peut en générer un (son portefeuille)',
