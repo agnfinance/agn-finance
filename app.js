@@ -2,12 +2,12 @@
 'use strict';
 
 const CFG = window.AGN_CONFIG || { agences: [] };
-const VERSION_APP = '5.71.0';
+const VERSION_APP = '6.0.8';
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (n) => agnMontant(n);
 const ROLE_LIBELLE = { ADMIN: 'Administrateur', CHEF: 'Chef d\'agence', CAISSIER: 'Caissier', COLLECTEUR: 'Collecteur' };
-const TYPE_LIBELLE = { SOLDE_OUVERTURE: 'Reprise de solde', VERSEMENT_PLAN: 'Versement plan d\'épargne', COTISATION: 'Cotisation', FRAIS_OUVERTURE: 'Frais d\'ouverture', FRAIS_CARNET: 'Frais de carnet', ACOMPTE_CARNET: 'Acompte carnet', DEBOURSEMENT: 'Déboursement', CREDIT_CARTE: 'Crédit sur carte', REMBOURSEMENT_CREDIT: 'Remboursement de crédit', PRET_ACCORD: 'Frais de dossier du prêt', PRET_RETRAIT: 'Retrait sur prêt', REMBOURSEMENT_PRET: 'Remboursement de prêt', RETRAIT_EPARGNE: 'Retrait d\'épargne', INTERET_EPARGNE: 'Intérêts sur épargne',
+const TYPE_LIBELLE = { ABANDON_ADOGBE: 'Abandon du bouquet', CONSTAT_FRAIS: 'Frais constaté', SOLDE_OUVERTURE: 'Reprise de solde', VERSEMENT_PLAN: 'Versement plan d\'épargne', COTISATION: 'Cotisation', FRAIS_OUVERTURE: 'Frais d\'ouverture', FRAIS_CARNET: 'Frais de carnet', ACOMPTE_CARNET: 'Acompte carnet', DEBOURSEMENT: 'Déboursement', CREDIT_CARTE: 'Crédit sur carte', REMBOURSEMENT_CREDIT: 'Remboursement de crédit', PRET_ACCORD: 'Frais de dossier du prêt', PRET_RETRAIT: 'Retrait sur prêt', REMBOURSEMENT_PRET: 'Remboursement de prêt', RETRAIT_EPARGNE: 'Retrait d\'épargne', INTERET_EPARGNE: 'Intérêts sur épargne',
   ANNULATION: 'Annulation', REMISE: 'Remise de collecte', REMISE_RECUE: 'Remise reçue', DEPENSE: 'Dépense', TRANSFERT: 'Transfert envoyé',
   TRANSFERT_RECU: 'Transfert reçu', TRANSFERT_AGENCE: 'Transfert vers une autre agence', TRANSFERT_AGENCE_RECU: 'Transfert reçu d\'une autre agence', TRANSFERT_AGENCE_RETOUR: 'Retour d\'un transfert refusé', ECART_CAISSE: 'Écart de caisse', PRODUIT_DIVERS: 'Recette diverse', OUVERTURE_CARTE: 'Création de carte' };
 const STATUT_LIBELLE = { VALIDE: 'Approuvée', EN_ATTENTE: 'À synchroniser', A_CONFIRMER: 'À confirmer (double contrôle)', A_VALIDER: 'En attente de validation', ANOMALIE: 'En anomalie',
@@ -53,11 +53,11 @@ const DEVISES = AGN_DEVISES;
 let SYMB = 'F';
 function appliquerDevise() { SYMB = agnDevise((S.donnees && S.donnees.devise) || (S.session && S.session.devise)).symbole; }
 const S = {
-  session: null, maitre: null, donnees: null, photos: [], file: [], compteur: 0, recus: {}, resultats: {}, derniereSync: '',
+  session: null, maitre: null, agencesMemo: {}, donnees: null, photos: [], file: [], compteur: 0, recus: {}, resultats: {}, derniereSync: '',
   reglages: { impression: 'rawbt', accents: true, largeur: 32, indicatif: CFG.indicatif_pays || '229' },
   appareil: '', memoTournee: {}, syncEnCours: false, pile: []
 };
-const CLES = ['session', 'maitre', 'donnees', 'photos', 'file', 'compteur', 'recus', 'resultats', 'derniereSync', 'reglages', 'appareil', 'memoTournee'];
+const CLES = ['session', 'maitre', 'agencesMemo', 'donnees', 'photos', 'file', 'compteur', 'recus', 'resultats', 'derniereSync', 'reglages', 'appareil', 'memoTournee'];
 async function charger() { for (const k of CLES) { const v = await DB.get(k); if (v !== undefined) S[k] = v; } }
 async function sauver(...ks) { for (const k of (ks.length ? ks : CLES)) await DB.set(k, S[k]); }
 
@@ -285,6 +285,30 @@ async function apiArchive(action, data, zone) {
 }
 
 async function apiOk(action, data) { const r = await api(action, data); if (!r.ok) throw new Error(r.erreur || 'Erreur'); return r; }
+
+/** v6.04 : annulation. Le serveur prévient quand l'argent est déjà sorti ou quand la carte restera incomplète : on confirme, puis on renvoie. */
+/** v6.06 : opérations à annuler ou à faire annuler, sous un prêt, un plan, un abandon ou un arrêté (liste préparée par le serveur). */
+function blocAnnuler(titreB, ops) {
+  const utiles = (ops || []).filter((o) => o.direct || o.demande || o.demandee || o.statut === 'ANNULEE');
+  return !utiles.length ? '' : `<details><summary>${titreB} (${utiles.length})</summary>${utiles.map((o) => `<div class="ligne"><span>${esc(TYPE_LIBELLE[o.type] || o.type)}<div class="doux">${dateFr(o.date)}${o.recu ? ' · ' + esc(o.recu) : ''}${o.statut === 'ANNULEE' ? ' · annulé le ' + dateFr(o.annule_le) : o.demandee ? ' · annulation demandée' : ''}</div></span><b${o.statut === 'ANNULEE' ? ' style="text-decoration:line-through;opacity:.6"' : ''}>${fmt(o.montant)} ${SYMB}</b>
+    ${o.direct || o.demande ? `<button class="btn second" data-xa="${esc(o.guid)}" data-dem="${o.direct ? '' : '1'}" data-lib="${esc((TYPE_LIBELLE[o.type] || o.type) + ', ' + fmt(o.montant) + ' ' + SYMB)}">${o.direct ? 'Annuler' : 'Demander l\'annulation'}</button>` : ''}</div>`).join('')}</details>`;
+}
+function lierAnnuler() {
+  surClic('[data-xa]', (el) => action(el, async () => {
+    if (!enLigneRequis()) return;
+    const dem = !!el.dataset.dem, motif = prompt(`${dem ? 'Demander l\'annulation' : 'Annuler'} : ${el.dataset.lib}\nMotif (obligatoire) :`); if (!motif) return;
+    const d = { guid: uuid(), cible: el.dataset.xa, motif };
+    if (dem) await apiOk('annulation_demander', d); else { await apiAnnuler('annuler', d); await synchroniser(true); }
+    toast(dem ? 'Demande envoyée' : 'Opération annulée', 5000); rafraichir();
+  }));
+}
+async function apiAnnuler(action, data) {
+  const r = await api(action, data);
+  if (r.ok) return r;
+  if (!r.confirmer) throw new Error(r.erreur || 'Erreur');
+  if (!confirm(r.erreur + '\n\nContinuer quand même ?')) throw new Error('Annulation abandonnée : rien n\'a changé');
+  return apiOk(action, { ...data, confirmer: 'OUI' });
+}
 
 function mesEnAttente() {
   if (!S.session) return [];
@@ -599,8 +623,25 @@ async function confirmerStrict(guid) {
 }
 
 /* ---------------- Reçus ---------------- */
+/* v5.85 : le QR ne bloque jamais un reçu. Bibliothèque absente ou en erreur : mention « QR indisponible », échec noté sur l'appareil et signalé à l'agence (une fois par reçu). */
+const MENTION_QR = 'QR indisponible';
+const qrAgence = () => !(D() && D().agence && D().agence.recu_qr === false);
+function qrEchoue(r, e) {
+  try { console.warn(MENTION_QR, e && e.message); } catch (x) { /* rien */ }
+  if (!S.reglages) return;
+  S.reglages.qr_dernier_echec = dateHeureLocale();
+  if (!r || !r.guid) return;
+  const vus = S.reglages.qr_signales = S.reglages.qr_signales || {};
+  if (vus[r.guid]) return;
+  vus[r.guid] = 1; const ks = Object.keys(vus); if (ks.length > 300) delete vus[ks[0]];
+  (S.reglages.impr_echecs = S.reglages.impr_echecs || []).push({ guid: r.guid, recu: r.recu || '', date: dateHeureLocale(), motif: MENTION_QR });
+  Promise.resolve(sauver('reglages')).then(() => envoyerEchecsImpression()).catch(() => {});
+}
+function qrSvg(texte, taille, r) {
+  try { const q = qrcode(0, 'M'); q.addData(texte); q.make(); return q.createSvgTag(taille || 3, 0); } catch (e) { qrEchoue(r, e); return ''; }
+}
 function lignesRecu(r) {
-  if (r.lignes_libres) return r.lignes_libres;
+  if (r.lignes_libres) return qrAgence() ? r.lignes_libres : r.lignes_libres.filter((l) => l[0] !== 'qr');
   const a = D().agence || {};
   const titreOp = r.type === 'COTISATION' ? `DÉPÔT : ${(r.libelle || 'TONTINE').toUpperCase()}` : (TYPE_LIBELLE[r.type] || r.type).toUpperCase();
   const L = [];
@@ -636,7 +677,7 @@ function lignesRecu(r) {
   if (r.souffrance) L.push(['m', 'Reste à devoir (avance)' + (r.souffrance_en ? ' - EN SOUFFRANCE' : ''), fmt(r.souffrance) + ' ' + SYMB + '']);
   L.push(['l', 'Terminal', S.appareil]);
   L.push(['l', r.type === 'COTISATION' || r.type === 'ACOMPTE_CARNET' || r.type === 'FRAIS_OUVERTURE' || r.type === 'FRAIS_CARNET' ? 'Collecteur' : 'Agent', `${r.code_collecteur || ''}`]);
-  if (r.qr && !r.sans_qr) L.push(['qr', r.qr]);   // v5.56 : QR au choix par format (jamais retiré d'un duplicata)
+  if (r.qr && !r.sans_qr && qrAgence()) L.push(['qr', r.qr]);   // v5.56 : QR au choix par format (jamais retiré d'un duplicata)
   L.push(['c', 'Merci de votre confiance']);
   return L;
 }
@@ -651,7 +692,7 @@ function recuHtml(r, mode) {
     if (l[0] === 'sep') return '<div class="sep"></div>';
     if (l[0] === 'l') return `<div class="l"><span>${esc(l[1])}</span><span>${esc(l[2])}</span></div>`;
     if (l[0] === 'm') return `<div class="l t"><span>${esc(l[1])}</span><span>${esc(l[2])}</span></div>`;
-    if (l[0] === 'qr') { const q = qrcode(0, 'M'); q.addData(l[1]); q.make(); return q.createSvgTag(3, 0); }
+    if (l[0] === 'qr') return qrSvg(l[1], 3, r) || `<div class="c">${MENTION_QR}</div>`;
     return '';
   }).join('');
   return `<div class="recu">${lg ? `<img class="logo-t" src="${esc(lg)}" alt="">` : ''}${h}${pied.length ? `<div class="sep"></div>${pied.map((x) => `<div class="c pied">${esc(x)}</div>`).join('')}` : ''}</div>`;
@@ -710,7 +751,7 @@ function recuEscPos(r) {
 function recuA4(r) {
   const a = D().agence || {};
   const L = lignesRecu(r).filter((l) => (l[0] === 'l' || l[0] === 'm') && !(r.signatures && /^Signature/.test(l[1])));
-  const qr = (() => { if (!r.qr || r.sans_qr) return ''; const q = qrcode(0, 'M'); q.addData(r.qr); q.make(); return q.createSvgTag(3, 0); })();
+  const qr = (() => { if (!r.qr || r.sans_qr || !qrAgence()) return ''; return qrSvg(r.qr, 3, r) || `<div class="doux">${MENTION_QR}</div>`; })();
   const titreOp = r.titre || (r.type === 'COTISATION' ? `Dépôt : ${r.libelle || 'tontine'}` : (TYPE_LIBELLE[r.type] || r.type));
   const exemplaire = (nom) => `<section class="a4-ex">
     <header>${logoImprime('a4') ? `<img src="${esc(logoImprime('a4'))}" alt="">` : ''}<div><div class="a4-agence">${esc(a.nom || S.session.agence_nom)}</div>
@@ -802,22 +843,31 @@ VUES.connexion = (p) => {
       <label for="lg">Identifiant</label><input id="lg" autocomplete="username" autocapitalize="none" value="${esc(loginMemo)}">
       <label for="mp">Mot de passe</label><input id="mp" type="password" autocomplete="current-password">
       <div id="zent"></div>
+      <div id="zprog"></div>
       <button class="btn plein" id="go">Se connecter</button>
       <p class="doux">Version ${VERSION_APP}</p>
     </div>`);
+  const memoDe = (l) => (S.agencesMemo || {})[String(l || '').trim().toLowerCase()];
+  if (unique) { const m0 = memoDe(loginMemo); if (m0) reveillerAgence(m0.url); const l = $('#lg'); if (l) l.addEventListener('change', () => { const m = memoDe(l.value); if (m) reveillerAgence(m.url); }); }
   surClic('#go', (b) => action(b, async () => {
     const login = $('#lg').value.trim().toLowerCase(), mdp = $('#mp').value;
+    const prog = progressionConnexion();
+    try {
     if (!unique) {
       const ag = ags[Number($('#ag').value)];
       if (!ag) throw new Error('Aucune agence configurée (fichier config.js)');
-      return connecterEntite(ag, login, mdp);
+      return await connecterEntite(ag, login, mdp, prog);
     }
-    let ent = null;
+    const memo = memoDe(login);
+    if (memo && !($('#ent') && $('#ent').value)) return await connecterEntite({ code: memo.code, nom: memo.nom, url: memo.url }, login, mdp, prog);
+    let ent = null, seul = false;
     try {
+      prog.etape('Recherche de votre agence');
       const res = await api('resoudre', { login }, CFG.maitre_url);
+      prog.fin();
       if (!res.ok) throw new Error(res.erreur);
-      if (res.maitre) return connexionMaitre(login, mdp);
-      const liste = res.entites;
+      if (res.maitre) { prog.etape('Connexion au Maître'); return await connexionMaitre(login, mdp); }
+      const liste = res.entites; seul = liste.length === 1;
       const choisi = $('#ent') ? $('#ent').value : '';
       if (liste.length > 1 && !choisi) {
         $('#zent').innerHTML = `<label for="ent">Entité</label><select id="ent">${liste.map((x) => `<option value="${esc(x.code)}">${esc(x.nom)}</option>`).join('')}</select>`;
@@ -830,34 +880,57 @@ VUES.connexion = (p) => {
       if (!memo || !/injoignable|répond pas|Pas de connexion/.test(e.message)) throw e;
       ent = { code: S.session.agence_code, nom: S.session.agence_nom, url: S.session.url };
     }
-    return connecterEntite(ent, login, mdp);
+    const fait = await connecterEntite(ent, login, mdp, prog);
+    if (seul && ent && ent.url) { S.agencesMemo[login] = { code: ent.code, nom: ent.nom, url: ent.url }; await sauver('agencesMemo'); }   // v5.72 : la prochaine connexion saute la recherche par le Maître
+    return fait;
+    } catch (e) { prog.fin(true); throw e; }
   }));
 };
 
-async function connecterEntite(ag, login, mdp) {
+async function connecterEntite(ag, login, mdp, prog) {
+  if (prog) prog.etape('Vérification du mot de passe');
   const r = await api('login', { login, mdp }, ag.url);
-  if (!r.ok) throw new Error(r.erreur);
-  return ouvrirEntite(ag, r);
+  if (!r.ok) { if (S.agencesMemo[login]) { delete S.agencesMemo[login]; await sauver('agencesMemo'); } throw new Error(r.erreur); }
+  if (prog) prog.fin();
+  return ouvrirEntite(ag, r, prog);
 }
 
-async function ouvrirEntite(ag, r) {
+/** v5.72 : étapes de connexion visibles, avec leur durée (aide à repérer ce qui est lent). */
+function progressionConnexion() {
+  const zone = $('#zprog'), lignes = [], t0 = Date.now(); let cur = null;
+  const dessiner = () => { if (zone) zone.innerHTML = lignes.map((l) => `<div class="doux">${esc(l)}</div>`).join(''); };
+  const sec = (ms) => (ms / 1000).toFixed(1).replace('.', ',') + ' s';
+  const o = { durees: [],
+    etape(nom) { o.fin(); cur = { nom, t: Date.now() }; lignes.push(nom + '…'); dessiner(); },
+    fin(echec) { if (!cur) return; const d = Date.now() - cur.t; o.durees.push([cur.nom, d]); lignes[lignes.length - 1] = (echec ? '✗ ' : '✓ ') + cur.nom + ' (' + sec(d) + ')'; cur = null; dessiner(); },
+    bilan() { o.fin(); return 'Connecté en ' + sec(Date.now() - t0) + ' — ' + o.durees.map((x) => x[0].toLowerCase() + ' ' + sec(x[1])).join(', '); } };
+  return o;
+}
+
+/** v5.72 : réveille le script de l'agence pendant que l'utilisateur tape son mot de passe. */
+function reveillerAgence(url) { try { if (url && navigator.onLine) fetch(url, { method: 'GET', mode: 'no-cors', cache: 'no-store' }).catch(() => {}); } catch (e) { /* secondaire */ } }
+
+async function ouvrirEntite(ag, r, prog) {
   const memeCompte = S.session && S.session.agence_code === ag.code && S.session.utilisateur.login === r.utilisateur.login;
-  S.session = { url: ag.url, agence_code: ag.code, agence_nom: ag.nom, token: r.token, utilisateur: r.utilisateur, secret_recu: r.secret_recu, via_maitre: !!r.via_maitre, licence: r.licence || null, devise: r.devise || 'XOF' };
+  S.session = { url: ag.url, agence_code: ag.code, agence_nom: ag.nom, token: r.token, utilisateur: r.utilisateur, secret_recu: r.secret_recu, via_maitre: !!r.via_maitre, licence: r.licence || null, devise: r.devise || 'XOF', fin_ms: Number(r.session_fin_ms) || 0, inactivite_min: Number(r.inactivite_min) || 0 };
   if (!memeCompte) { S.compteur = 0; S.donnees = null; }
   S.compteur = Math.max(Number(S.compteur) || 0, Number(r.compteur_recu) || 0);
   await sauver('session', 'compteur', 'donnees');
   S.pile = [];
   if (r.utilisateur && r.utilisateur.mdp_a_changer) { aller('mdp_force', { maitre: false }); return; }
   aller('accueil');
+  if (prog) prog.etape('Chargement des données');
   await synchroniser(true);
   if (!S.donnees) { const d = await apiOk('donnees'); S.donnees = d.donnees; await sauver('donnees'); rafraichir(); }
+  if (prog) toast(prog.bilan(), 7000);
 }
 
 /* ---------------- Maître AGN (v2.0) ---------------- */
 async function connexionMaitre(login, mdp) {
   const r = await api('login', { login, mdp }, CFG.maitre_url);
   if (!r.ok) throw new Error(r.erreur);
-  S.maitre = { url: CFG.maitre_url, token: r.token, utilisateur: r.utilisateur, entites: r.entites };
+  S.maitre = { url: CFG.maitre_url, token: r.token, utilisateur: r.utilisateur, entites: r.entites, fin_ms: Number(r.session_fin_ms) || 0, inactivite_min: Number(r.inactivite_min) || 0 };
+  noterAction();
   await sauver('maitre');
   S.pile = [];
   if (r.utilisateur && r.utilisateur.mdp_a_changer) { aller('mdp_force', { maitre: true }); return; }
@@ -976,14 +1049,69 @@ VUES.maitre_catalogue = () => {
   }).catch((e) => { if (actif()) afficher(`<div class="alerte rouge">${esc(e.message)}</div>`); });
 };
 
+/** v5.74 : champs « nouveau » + « confirmer » avec bouton œil (3 écrans de changement de mot de passe). */
+const champsNouveauMdp = (libelle) => `<label for="n">${libelle}</label><input id="n" type="password" autocomplete="new-password">
+  <label for="n2">Confirmer le nouveau mot de passe</label><input id="n2" type="password" autocomplete="new-password">
+  <button type="button" class="btn second" id="oeil" aria-label="Afficher ou masquer les mots de passe">👁 Afficher / masquer</button>`;
+function brancherOeil() { surClic('#oeil', () => { const t = $('#n').type === 'password' ? 'text' : 'password'; $('#n').type = t; $('#n2').type = t; }); }
+/** Renvoie le nouveau mot de passe, ou lève une erreur si les deux champs diffèrent (rien n'est alors envoyé). */
+function nouveauMdpConfirme() { if ($('#n').value !== $('#n2').value) throw new Error('Les deux mots de passe ne sont pas identiques'); return $('#n').value; }
+
+/* ---------- v5.77 : notifications push (Firebase), chargé seulement quand on touche au bouton ---------- */
+const PUSH_CLE_LOCALE = 'agn_push_actif';
+function pushConfig() { const f = (D().agence && D().agence.firebase) || (window.AGN_CONFIG || {}).firebase || {}; return f.apiKey && f.messagingSenderId && f.vapidKey ? f : null; }
+function pushScript(src) { return new Promise((ok, ko) => { if (document.querySelector('script[src="' + src + '"]')) return ok(); const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => ko(new Error('Chargement impossible : ' + src)); document.head.appendChild(s); }); }
+async function pushMessagerie() {
+  const f = pushConfig();
+  await pushScript('lib/firebase-app-compat.js'); await pushScript('lib/firebase-messaging-compat.js');
+  if (!window.firebase.apps.length) window.firebase.initializeApp({ apiKey: f.apiKey, projectId: f.projectId, messagingSenderId: f.messagingSenderId, appId: f.appId });
+  return window.firebase.messaging();
+}
+function pushActifLocal() { try { return localStorage.getItem(PUSH_CLE_LOCALE) === S.session.utilisateur.login; } catch (e) { return false; } }
+function pushAfficher() {
+  const etat = $('#pu-etat'), bt = $('#pu-bt'); if (!etat || !bt) return;
+  const dit = (t, b) => { etat.textContent = t; bt.hidden = !b; if (b) bt.textContent = b; };
+  if (!pushConfig()) return dit('Notifications non configurées (le responsable AGN doit renseigner Firebase dans le Maître AGN).', '');
+  if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) return dit('Ce navigateur ne gère pas les notifications. Sur iPhone : ajoutez d\'abord l\'application à l\'écran d\'accueil (iOS 16.4 ou plus).', '');
+  if (D().agence && D().agence.push_actif === false) return dit('Les notifications sont coupées dans cette agence (paramètre push_actif).', '');
+  if (Notification.permission === 'denied') return dit('Notifications refusées dans les réglages du navigateur : autorisez-les pour ce site, puis revenez ici.', '');
+  if (pushActifLocal() && Notification.permission === 'granted') dit('Actives sur ce téléphone.', 'Désactiver les notifications'); else dit('Désactivées sur ce téléphone.', 'Activer les notifications');
+  surClic('#pu-bt', (b) => action(b, async () => {
+    if (pushActifLocal()) {
+      let jeton = ''; try { jeton = await (await pushMessagerie()).getToken({ vapidKey: pushConfig().vapidKey, serviceWorkerRegistration: await navigator.serviceWorker.ready }); } catch (e) { /* rien */ }
+      if (jeton) await api('push_enregistrer', { token_fcm: jeton, appareil: S.appareil, actif: 'NON' });
+      try { localStorage.removeItem(PUSH_CLE_LOCALE); } catch (e) { /* rien */ }
+      toast('Notifications désactivées sur ce téléphone');
+    } else {
+      if ((await Notification.requestPermission()) !== 'granted') throw new Error('Notifications non autorisées');
+      const m = await pushMessagerie(), jeton = await m.getToken({ vapidKey: pushConfig().vapidKey, serviceWorkerRegistration: await navigator.serviceWorker.ready });
+      if (!jeton) throw new Error('Aucun jeton de notification reçu');
+      const r = await api('push_enregistrer', { token_fcm: jeton, appareil: S.appareil, actif: 'OUI' }); if (!r.ok) throw new Error(r.erreur || 'Refusé');
+      try { localStorage.setItem(PUSH_CLE_LOCALE, S.session.utilisateur.login); } catch (e) { /* rien */ }
+      // application ouverte : Firebase ne montre rien, on affiche nous-mêmes
+      m.onMessage((p) => { const d = p.data || {}; toast((d.titre || '') + (d.corps ? ' — ' + d.corps : ''), 8000); navigator.serviceWorker.ready.then((reg) => reg.showNotification(d.titre || 'AGN Finance', { body: d.corps || '', icon: 'icon-192.png', tag: d.vue || 'agn' })); });
+      toast('Notifications activées sur ce téléphone');
+    }
+    pushAfficher();
+  }));
+}
+/** Déconnexion de l'agence (bouton « Quitter » de l'accueil et « Se déconnecter » de Mon compte). */
+async function quitterAgence() {
+  const n = mesEnAttente().length;
+  if (n && !confirm(`${n} opération(s) ne sont pas encore envoyées. Elles resteront sur ce téléphone jusqu'à votre prochaine connexion. Se déconnecter ?`)) return;
+  try { await api('deconnexion'); } catch (e) { /* hors ligne : on se déconnecte quand même */ }
+  S.session.token = ''; await sauver('session'); S.pile = []; aller(S.session.via_maitre && S.maitre ? 'maitre' : 'connexion');
+}
+
 VUES.mdp_force = (p) => {
   titre('Nouveau mot de passe');
   afficher(`<div class="carte"><p>Pour votre sécurité, vous devez remplacer le mot de passe initial avant de continuer.</p>
     <label for="a">Mot de passe actuel</label><input id="a" type="password" autocomplete="current-password">
-    <label for="n">Nouveau mot de passe (8 caractères minimum)</label><input id="n" type="password" autocomplete="new-password">
+    ${champsNouveauMdp('Nouveau mot de passe (8 caractères minimum)')}
     <button class="btn plein" id="ok">Enregistrer</button></div>`);
+  brancherOeil();
   surClic('#ok', (b) => action(b, async () => {
-    const donnees = { ancien: $('#a').value, nouveau: $('#n').value };
+    const donnees = { ancien: $('#a').value, nouveau: nouveauMdpConfirme() };
     if (p.maitre) { await apiMOk('mot_de_passe', donnees); S.maitre.utilisateur.mdp_a_changer = false; await sauver('maitre'); toast('Mot de passe changé'); S.pile = []; aller('maitre'); }
     else { await apiOk('mot_de_passe', donnees); S.session.utilisateur.mdp_a_changer = false; await sauver('session'); toast('Mot de passe changé'); S.pile = []; aller('accueil'); await synchroniser(true); if (!S.donnees) { const d = await apiOk('donnees'); S.donnees = d.donnees; await sauver('donnees'); } rafraichir(); }
   }));
@@ -1010,6 +1138,10 @@ VUES.maitre_identite = async () => {
       <label>Imprimer la mention sur</label>
       <div class="grille">${FORMATS_LOGO.map(([k, l]) => `<label><input type="checkbox" class="pif" data-f="${k}" style="width:auto" ${a.pied_formats.includes(k) ? 'checked' : ''}> ${l}</label>`).join('')}</div>
       <button class="btn plein" id="pi_ok">Enregistrer la mention</button></div>` : ''}
+    ${agn ? `<div class="carte"><h3>Notifications Firebase</h3>
+      <div class="doux">Valeurs PUBLIQUES du projet Firebase (Paramètres du projet &gt; Général &gt; Vos applications, et Cloud Messaging &gt; Certificats Web Push). Une seule saisie pour toutes les agences. La clé privée du compte de service ne se saisit jamais ici : elle se dépose dans les propriétés du script du Maître (FCM_COMPTE_SERVICE).</div>
+      ${[['apiKey', 'Clé API (apiKey)'], ['projectId', 'Identifiant du projet (projectId)'], ['messagingSenderId', 'Identifiant d\'expéditeur (messagingSenderId)'], ['appId', 'Identifiant de l\'application (appId)'], ['vapidKey', 'Clé Web Push (vapidKey)']].map(([k, l]) => `<label for="fb_${k}">${l}</label><input id="fb_${k}" data-fb="${k}" maxlength="200" autocomplete="off" value="${esc((r.firebase || {})[k] || '')}">`).join('')}
+      <button class="btn plein" id="fb_ok">Enregistrer la configuration Firebase</button></div>` : ''}
     <h3>${agn ? 'Logos des groupes' : 'Logo de votre groupe'}</h3>
     ${r.groupes.map((g) => `<div class="carte"><b>${esc(g.nom)}</b> <span class="doux">${esc(g.code)}</span>${logo('lg-' + g.code, g.logo)}
       <div class="doux">${g.logo ? 'Logo du groupe' : 'Pas de logo de groupe : les agences affichent le logo AGN'}</div>
@@ -1025,6 +1157,7 @@ VUES.maitre_identite = async () => {
     choisir($('#lg-agn-f'), (d) => { nouvAgn = d; }, $('#lg-agn-ok'), '#lg-agn');
     surClic('#lg-agn-ok', (b) => enreg(b, { action: 'identite_agn_enregistrer', d: { logo: nouvAgn } }, 'Logo AGN enregistré'));
     surClic('#lg-agn-rev', (b) => enreg(b, { action: 'identite_agn_enregistrer', d: { logo: '' } }, 'Logo provisoire rétabli'));
+    surClic('#fb_ok', (b) => { const d = {}; document.querySelectorAll('[data-fb]').forEach((i) => { d[i.dataset.fb] = i.value; }); return enreg(b, { action: 'firebase_enregistrer', d }, 'Configuration Firebase enregistrée : les agences la reçoivent à leur prochaine vérification de licence'); });
     surClic('#pi_ok', (b) => enreg(b, { action: 'identite_agn_enregistrer', d: { pied_texte: $('#pi_t').value, pied_contact: $('#pi_c').value, pied_email: $('#pi_e').value,
       pied_formats: Array.from(document.querySelectorAll('.pif')).filter((x) => x.checked).map((x) => x.dataset.f) } }, 'Mention enregistrée'));
   }
@@ -1035,9 +1168,10 @@ VUES.maitre_identite = async () => {
 
 VUES.maitre_mdp = () => {
   titre('Mon mot de passe');
-  afficher(`<div class="carte"><label for="a">Ancien mot de passe</label><input id="a" type="password"><label for="n">Nouveau (8 caractères minimum)</label><input id="n" type="password">
+  afficher(`<div class="carte"><label for="a">Ancien mot de passe</label><input id="a" type="password">${champsNouveauMdp('Nouveau (8 caractères minimum)')}
     <button class="btn plein" id="ok">Changer</button></div>`);
-  surClic('#ok', (b) => action(b, async () => { await apiMOk('mot_de_passe', { ancien: $('#a').value, nouveau: $('#n').value }); toast('Mot de passe changé'); retour(); }));
+  brancherOeil();
+  surClic('#ok', (b) => action(b, async () => { await apiMOk('mot_de_passe', { ancien: $('#a').value, nouveau: nouveauMdpConfirme() }); toast('Mot de passe changé'); retour(); }));
 };
 
 VUES.maitre_conso = () => {
@@ -1083,19 +1217,30 @@ VUES.maitre_gestion = () => {
         <button class="btn plein" id="gok">Enregistrer le groupe</button></div>
       <h3>Entités</h3>
       <table><tr><th>Entité</th><th>Groupe</th><th></th></tr>${e.entites.map((x) => `<tr><td>${esc(x.nom)} <span class="doux">${esc(x.code)}</span>${x.actif === 'NON' ? ' <span class="badge rouge">inactive</span>' : ''}${x.liee ? '' : ' <span class="badge orange">non liée</span>'}
-      <div class="doux">${x.remplissage_pct !== '' && x.remplissage_pct !== undefined ? 'classeur rempli à ' + x.remplissage_pct + ' %' : ''}</div></td><td>${esc(x.groupe)}</td><td>${x.cloturee ? `<span class="badge rouge">clôturée le ${esc(x.cloture_le)}</span> <button class="btn second" data-cl="${esc(x.code)}">Clients</button>` : `<button class="btn second" data-m="${esc(x.code)}">Modifier</button> <button class="btn second" data-cl="${esc(x.code)}">Clôturer</button>`}</td></tr>`).join('')}</table>
+      <div class="doux">${x.remplissage_pct !== '' && x.remplissage_pct !== undefined ? 'classeur rempli à ' + x.remplissage_pct + ' %' : ''}${x.liee && x.dernier_contact ? ' · dernier contact ' + esc(x.dernier_contact) : ''}</div></td><td>${esc(x.groupe)}</td><td>${x.cloturee ? `<span class="badge rouge">clôturée le ${esc(x.cloture_le)}</span> <button class="btn second" data-cl="${esc(x.code)}">Clients</button>` : `<button class="btn second" data-m="${esc(x.code)}">Modifier</button> ${x.liee ? `<button class="btn second" data-rk="${esc(x.code)}">Renouveler la clé</button>` : `<button class="btn second" data-li="${esc(x.code)}">${x.a_adresse ? 'Lier' : 'Lier (adresse à saisir)'}</button>`} <button class="btn second" data-cl="${esc(x.code)}">Clôturer</button>`}</td></tr>`).join('')}</table>
       <div class="carte" id="fe"><b id="fet">Nouvelle entité</b>
         <input type="hidden" id="ec">
         <label for="eg">Groupe</label><select id="eg">${g.groupes.filter((x) => x.actif !== 'NON').map((x) => `<option value="${esc(x.code)}">${esc(x.code)} — ${esc(x.nom)}</option>`).join('')}</select>
         <label for="en">Nom de l'entité</label><input id="en">
         <label for="ed">Devise (aucune conversion ; verrouillée dès la première opération)</label><select id="ed">${DEVISES.map((x) => `<option value="${x.code}">${esc(x.nom)} : ${esc(x.symbole)}</option>`).join('')}</select>
-        <label for="eu">Adresse du déploiement (/exec)</label><input id="eu" autocapitalize="none">
-        <label for="ei">Identifiant du classeur Google Sheets</label><input id="ei" autocapitalize="none">
+        <label for="eu">Adresse /exec du script de l'agence</label><input id="eu" autocapitalize="none">
+        <label for="ei">Identifiant du Sheet de l'agence (entre /d/ et /edit)</label><input id="ei" autocapitalize="none">
         <button class="btn plein" id="eok">Enregistrer l'entité</button>
-        <div id="ecle"></div>
         <div class="doux">Bascule vers un autre compte Google : modifiez l'adresse et l'identifiant du classeur ; l'ancienne adresse est conservée et les téléphones la relisent seuls.</div></div>`);
     surClic('#gok', (b) => action(b, async () => { await apiMOk('groupe_enregistrer', { groupe: { code: $('#gc').value, nom: $('#gn').value, compte_gmail: $('#gm').value } }); toast('Groupe enregistré'); rafraichir(); }));
     surClic('[data-cl]', (el) => aller('maitre_cloture', { code: el.dataset.cl }));
+    surClic('[data-li]', (el) => action(el, async () => {
+      const x = e.entites.find((y) => y.code === el.dataset.li);
+      if (!x.a_adresse) { $('[data-m="' + x.code + '"]').click(); toast('Saisissez l\'adresse /exec et l\'identifiant du Sheet, puis enregistrez : la liaison se fait à l\'enregistrement', 8000); return; }
+      toast('Liaison en cours…', 4000);
+      const r = await apiMOk('entite_lier', { entite: x.code });
+      toast('Agence liée' + (r.avertissement ? ' — ' + r.avertissement : ''), 7000); rafraichir();
+    }));
+    surClic('[data-rk]', (el) => action(el, async () => {
+      if (!confirm('Renouveler la clé de liaison de cette agence ? Elle sera envoyée à l\'agence automatiquement.')) return;
+      await apiMOk('entite_renouveler_cle', { entite: el.dataset.rk });
+      toast('Clé renouvelée et reçue par l\'agence', 6000); rafraichir();
+    }));
     surClic('[data-m]', (el) => {
       const x = e.entites.find((y) => y.code === el.dataset.m);
       $('#fet').textContent = 'Modifier ' + x.nom; $('#ec').value = x.code; $('#eg').value = x.groupe; $('#en').value = x.nom; $('#eu').value = x.url; $('#ei').value = x.id_google_sheet; $('#ed').value = x.devise || 'XOF'; $('#ed').disabled = !!x.devise_verrou;
@@ -1103,11 +1248,9 @@ VUES.maitre_gestion = () => {
     });
     surClic('#eok', (b) => action(b, async () => {
       const r = await apiMOk('entite_enregistrer', { entite: { code: $('#ec').value, groupe: $('#eg').value, nom: $('#en').value, url: $('#eu').value, id_google_sheet: $('#ei').value, devise: $('#ed').value } });
-      if (r.cle) {
-        $('#ecle').innerHTML = `<div class="alerte rouge"><b>Clé de liaison (affichée une seule fois)</b><div style="word-break:break-all;user-select:all">${esc(r.cle)}</div>
-          <div class="doux">Dans le script de l'entité, lancez : lierAuMaitre('${esc(r.code)}', 'cette clé', 'adresse du Maître')</div></div>`;
-        toast('Entité créée : copiez la clé', 6000);
-      } else { toast('Entité enregistrée'); rafraichir(); }
+      if (r.liee) { toast('Entité enregistrée et liée' + (r.avertissement ? ' — ' + r.avertissement : ''), 7000); rafraichir(); }
+      else if (r.erreur_liaison) { toast('Entité enregistrée, mais non liée : ' + r.erreur_liaison + ' Utilisez « Lier » pour réessayer.', 12000); rafraichir(); }
+      else { toast('Entité enregistrée' + (r.code && !$('#eu').value ? ' (non liée : saisissez l\'adresse et l\'identifiant du Sheet pour la lier)' : ''), 7000); rafraichir(); }
     }));
   }).catch((e) => { if (actif()) afficher(`<div class="alerte rouge">${esc(e.message)}</div>`); });
 };
@@ -1444,11 +1587,11 @@ VUES.export = () => {
 
 /* v3.9 : accueil des administrateurs et chefs en sections repliables (les autres rôles gardent la grille simple) */
 const SECTIONS_ACCUEIL = [
-  ['collecte', 'Collecte du jour', ['demandes_client', 'clients', 'tournee', 'recus', 'fiche', 'confirmations', 'recouvrement', 'plans', 'credits', 'prets', 'demandes_deb', 'demandes_ann', 'renouvellements', 'virements']],
+  ['collecte', 'Collecte du jour', ['demandes_client', 'clients', 'tournee', 'recus', 'fiche', 'confirmations', 'recouvrement', 'plans', 'credits', 'prets', 'mes_demandes', 'demandes_deb', 'demandes_ann', 'renouvellements', 'virements']],
   ['argent', 'Argent et caisses', ['transferts', 'transferts_ag', 'arretes', 'caisses', 'depense', 'produit', 'validations', 'ecritures', 'etats_sfd', 'correspondance_sfd', 'mobile_money', 'paiements_client', 'abonnements', 'interets']],
   ['pilotage', 'Pilotage', ['par', 'performance', 'tableau', 'suivi', 'portefeuille', 'anomalies', 'alertes_gps', 'export', 'photos', 'souffrance', 'notifications', 'tg']],
   ['controles', 'Contrôles', ['cartes_validation', 'controles', 'droits', 'delegations', 'verifier_releve', 'verifier', 'kyc', 'telephones']],
-  ['configuration', 'Configuration', ['utilisateurs', 'conditions', 'categories', 'natures', 'parametres', 'archivage', 'reprise', 'test_env', 'adogbe']],
+  ['configuration', 'Configuration', ['utilisateurs', 'conditions', 'categories', 'natures', 'parametres', 'archivage', 'reprise', 'droits_agn', 'test_env', 'adogbe']],
   ['compte', 'Mon compte', ['reglages']]
 ];
 const cleSections = (login) => 'agn_sections_' + login;
@@ -1525,13 +1668,15 @@ VUES.accueil = () => {
   if (estRole('ADMIN', 'CHEF') && d.agence && d.agence.photos && d.agence.photos.actif) tuiles.push(['photos', 'Photos', 'Manquantes et stockage']);
   if (estRole('ADMIN', 'CHEF') && d.agence && d.agence.telephone && d.agence.telephone.validation) tuiles.push(['telephones', 'Numéros de téléphone', 'Numéros à corriger']);
   if (d.agence && d.agence.deboursement && (d.agence.deboursement.flux === 'DEMANDE' || (d.agence.restitution && d.agence.restitution.flux && !estRole('COLLECTEUR')))) tuiles.push(['demandes_deb', estRole('COLLECTEUR') ? 'Mes demandes de déboursement' : 'Demandes de déboursement', estRole('CAISSIER') ? 'Clients à débourser' : 'Validation, décaissement, paiement']);
+  if (d.agence && d.agence.demandes_en_cours !== undefined && ((d.agence.deboursement && d.agence.deboursement.flux === 'DEMANDE') || (d.agence.annulation && d.agence.annulation.flux === 'DEMANDE'))) tuiles.push(['mes_demandes', 'Mes demandes', d.agence.demandes_en_cours > 0 ? d.agence.demandes_en_cours + ' en cours' : 'Où en est chaque demande']);
   if (d.agence && d.agence.annulation && d.agence.annulation.flux === 'DEMANDE') tuiles.push(['demandes_ann', estRole('ADMIN', 'CHEF') ? 'Demandes d\'annulation' : 'Mes demandes d\'annulation', estRole('ADMIN', 'CHEF') ? 'À valider ou rejeter' : 'Suivi de mes demandes']);
   if (d.agence && d.agence.virement && d.agence.virement.actif && d.agence.virement.peut) tuiles.push(['virements', 'Virements entre clients', 'Régler la dette d\'un autre client']);
   if (d.agence && d.agence.renouvellement && d.agence.renouvellement.actif) tuiles.push(['renouvellements', 'Cartes à renouveler', 'Fins de carte, nouvelle mise, création']);
   if (d.agence && (d.agence.notif_non_lues >= 0 || estRole('ADMIN'))) tuiles.push(['notifications', 'Notifications agence' + (d.agence.notif_non_lues > 0 ? ' (' + d.agence.notif_non_lues + ')' : ''), d.agence.notif_non_lues > 0 ? d.agence.notif_non_lues + ' non lue(s)' : 'Événements de l\'agence']);
   if (estRole('ADMIN', 'CHEF') && d.agence && d.agence.transfert_agence) tuiles.push(['transferts_ag', 'Transferts entre agences', 'Envoyer ou recevoir de l\'argent d\'une autre agence']);
   if (d.agence && d.agence.tg_voir) tuiles.push(['tg', 'Tontines de groupe', 'Tontines à tour de rôle entre personnes']);
-  if (estRole('ADMIN')) tuiles.push(['archivage', 'Archivage', 'Alléger les feuilles, archives sur Drive']);
+  const droitAgn = (...l) => ((d.agence || {}).droits_agn || []).some((x) => l.includes(x));   // v5.73 : droits réservés à l'éditeur AGN
+  if (estRole('ADMIN') && droitAgn('ARCHIVAGE', 'SANTE')) tuiles.push(['archivage', droitAgn('ARCHIVAGE') ? 'Archivage' : 'Santé du classeur', droitAgn('ARCHIVAGE') ? 'Alléger les feuilles, archives sur Drive' : 'Taille et feu du classeur']);
   if (estRole('ADMIN', 'CHEF')) tuiles.push(['souffrance', 'Souffrance par produit', 'Avances à rembourser, en souffrance']);
   if (d.agence && d.agence.pret && d.agence.pret.actif) tuiles.push(['prets', 'Prêts', 'Demandes, compte du client, remboursements']);
   if (d.agence && d.agence.credit && d.agence.credit.actif) tuiles.push(['credits', 'Crédits sur cartes', 'Demandes, décaissements, remboursements']);
@@ -1547,14 +1692,15 @@ VUES.accueil = () => {
   if (S.session && S.session.via_maitre && S.maitre) tuiles.unshift(['maitre', 'Retour au Maître AGN', 'Changer d\'entité']);
   if (estRole('ADMIN') && d.agence && d.agence.interet_actif) tuiles.push(['interets', 'Intérêts sur l\'épargne', 'Aperçu et versement']);
   if (estRole('ADMIN')) tuiles.push(['utilisateurs', 'Utilisateurs', 'Comptes et rôles'], ['conditions', 'Produits', 'Conditions de l\'agence'], ['categories', 'Catégories de dépenses', 'Droits et plafonds'],
-    ['natures', 'Natures', 'Produits et charges suivis'], ['cycles', 'Cycles par produit', '1, 3, 6 et 12 mois : agence, rôle, utilisateur'], ['parametres', 'Paramètres de l\'agence', 'Règles propres à l\'agence'],
-    ['reprise', 'Reprise de données', 'Importer une ancienne application']);
+    ['natures', 'Natures', 'Produits et charges suivis'], ['cycles', 'Cycles par produit', '1, 3, 6 et 12 mois : agence, rôle, utilisateur'], ['parametres', 'Paramètres de l\'agence', 'Règles propres à l\'agence']);
+  if (estRole('ADMIN') && droitAgn('REPRISE')) tuiles.push(['reprise', 'Reprise de données', 'Importer une ancienne application']);
+  if (estRole('ADMIN') && (d.agence || {}).editeur_agn) tuiles.push(['droits_agn', 'Droits AGN', 'Archivage, reprise, santé : qui y a droit']);
   if (estRole('ADMIN') && !S.session.env) { const t = (d.agence && d.agence.test) || {}; tuiles.push(['test_env', 'Environnement de test', !t.cree ? 'Non préparé' : t.alerte ? 'Effacement dans ' + Math.max(0, t.jours_restants) + ' j' : t.actif ? 'Ouvert' : 'Fermé']); }
   tuiles.push(['verifier', 'Vérifier un reçu', 'Contrôle du QR code'], ['reglages', 'Réglages', 'Impression, compte']);
   afficher(`
     <div class="carte">
       <div class="ligne"><div><b>${esc(u.nom)}</b><div class="doux">${ROLE_LIBELLE[u.role] || u.role} · ${esc(u.code_collecteur)}</div></div>
-      <button class="btn second" id="sync">Synchroniser</button></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn second" id="sync">Synchroniser</button><button class="btn danger" id="quitter">Quitter</button></div></div>
       <div class="grille" style="margin-top:10px">
         <div><div class="doux">Encaissé aujourd'hui</div><div class="gros">${fmt(totalJour)}</div></div>
         <div><div class="doux">Ma caisse</div><div class="gros">${fmt(enCaisse)}</div>${bloque ? `<div class="doux">dont ${fmt(bloque)} bloqués (transfert en attente)</div>` : ''}</div>
@@ -1579,6 +1725,7 @@ VUES.accueil = () => {
   surClic('#voirnom', () => aller('transferts'));
   surClic('#voirpin', () => aller('pin_depart'));
   surClic('#sync', (b) => action(b, () => synchroniser(false)));
+  surClic('#quitter', (b) => action(b, quitterAgence));
   surClic('#autovu', (b) => action(b, async () => { await apiOk('interets_auto_vu'); await synchroniser(true); rafraichir(); }));
 };
 
@@ -1590,6 +1737,7 @@ VUES.clients = (p) => {
   afficher(`
     <input id="q" placeholder="Rechercher un nom, un téléphone, une carte…" value="${esc(p.q || '')}" autocomplete="off">
     ${peutCreer ? '<div class="liste-boutons"><button class="btn second" id="nouveau">+ Nouveau client</button></div>' : ''}
+    ${estRole('COLLECTEUR', 'CHEF', 'ADMIN') ? '<div class="liste-boutons"><button class="btn second" id="pf-ouvrir">Imprimer le portefeuille</button></div><div id="pf-zone"></div>' : ''}
     <div id="liste"></div>`);
   const lister = () => {
     const q = $('#q').value.trim().toLowerCase();
@@ -1605,7 +1753,53 @@ VUES.clients = (p) => {
   $('#q').addEventListener('input', lister);
   lister();
   surClic('#nouveau', () => enLigneRequis() && aller('client_form', {}));
+  surClic('#pf-ouvrir', () => enLigneRequis() && portefeuilleImprimer());
 };
+
+/* v5.83 : impression du portefeuille d'un collecteur (A4 paysage), lot par lot : le serveur ne calcule que les cartes du lot. */
+function portefeuilleImprimer() {
+  const chef = estRole('CHEF', 'ADMIN'), cols = (D().utilisateurs || []).filter((x) => x.role === 'COLLECTEUR'), z = $('#pf-zone');
+  z.innerHTML = `<div class="carte"><b>Imprimer le portefeuille</b>
+    ${chef ? `<label for="pf-c">Collecteur</label><select id="pf-c"><option value="">Choisir…</option>${cols.map((c) => `<option value="${esc(c.login)}">${esc(c.nom || c.login)}</option>`).join('')}</select>` : ''}
+    <label for="pf-e">Cartes</label><select id="pf-e"><option value="OUVERTES">Ouvertes</option><option value="TERMINEES">Terminées</option><option value="TOUTES">Toutes</option></select>
+    <label for="pf-p">Produit</label><select id="pf-p"><option value="">Tous</option><option value="TONTINE_SIMPLE">Tontine simple</option><option value="EPARGNE_TONTINE">Épargne-tontine</option><option value="ADOGBE">Adogbè</option></select>
+    <label for="pf-t">Tri</label><select id="pf-t"><option value="RETARD">Retard décroissant</option><option value="NOM">Nom</option><option value="PAIEMENT">Dernier paiement</option></select>
+    <label class="ligne" style="justify-content:flex-start;gap:8px"><input type="checkbox" id="pf-r" style="width:auto"> En retard seulement</label>
+    <button class="btn plein" id="pf-go">Préparer l'impression</button><div id="pf-res" style="margin-top:8px"></div></div>`;
+  const filtres = () => ({ collecteur: chef ? $('#pf-c').value : '', etat: $('#pf-e').value, produit: $('#pf-p').value, tri: $('#pf-t').value, retard: $('#pf-r').checked });
+  let base = null, lot1 = null;
+  surClic('#pf-go', (b) => action(b, async () => {
+    const f = filtres();
+    if (chef && !f.collecteur) { toast('Choisissez un collecteur'); return; }
+    const r = await apiOk('portefeuille_imprimer', Object.assign({ lot: 1 }, f));
+    base = { f, ordre: r.ordre }; lot1 = r;
+    $('#pf-res').innerHTML = r.nb_total ? `<div class="doux">${r.nb_total} carte(s) · ${r.nb_lots} lot(s) de ${r.taille} cartes au plus. Les totaux sont ceux de chaque lot.</div><div class="liste-boutons">${Array.from({ length: r.nb_lots }, (_, i) => `<button class="btn second" data-lot="${i + 1}">Imprimer le lot ${i + 1} sur ${r.nb_lots}</button>`).join('')}</div>` : '<p class="doux">Aucune carte pour ces filtres.</p>';
+    surClic('#pf-res [data-lot]', (bt) => action(bt, async () => {
+      const n = Number(bt.dataset.lot), rl = n === 1 ? lot1 : await apiOk('portefeuille_imprimer', Object.assign({ lot: n, ordre: base.ordre }, base.f));
+      portefeuilleImprime(rl);
+    }));
+  }));
+}
+function portefeuilleImprime(r) {
+  const f = r.filtres, E = { OUVERTES: 'ouvertes', TERMINEES: 'terminées', TOUTES: 'toutes' }[f.etat], PR = { TONTINE_SIMPLE: 'tontine simple', EPARGNE_TONTINE: 'épargne-tontine', ADOGBE: 'adogbè' }[f.produit] || 'tous les produits';
+  const TRI = { RETARD: 'retard décroissant', NOM: 'nom', PAIEMENT: 'dernier paiement' }[f.tri], v = (n) => (n ? fmt(n) : '');
+  const ent = ['N°', 'Client', 'Téléphone', 'Produit', 'Carnet / carte', 'Mise', 'Cotisé', 'PCN', 'Dernier paiement', 'Retard (j)', 'Avance tontine (date)', 'Avance', 'Frais de service', 'Observation'];
+  let corps = '', prod = null;
+  r.lignes.forEach((l) => {
+    if (l.produit_libelle !== prod) { prod = l.produit_libelle; corps += `<tr class="pf-prod"><td colspan="${ent.length}">${esc(prod)}</td></tr>`; }
+    corps += `<tr><td>${l.n}</td><td>${esc(l.client)}</td><td>${esc(l.telephone)}</td><td>${esc(l.produit_code)}</td><td>${esc(l.carnet)} / ${esc(l.numero)}</td><td>${fmt(l.mise_tontine)}${l.mise_epargne ? ' + ' + fmt(l.mise_epargne) : ''}</td><td>${fmt(l.cotise)}</td><td>${l.pcn}/${l.nb_echeances}</td><td>${dateFr(l.dernier_paiement)}</td><td>${l.retard_jours || ''}</td><td>${dateFr(l.avance_date)}</td><td>${v(l.avance)}</td><td>${v(l.frais_service)}</td><td></td></tr>`;
+  });
+  const st = r.sous_totaux.map((s) => `<tr class="pf-sous"><td colspan="6">Sous-total ${esc(s.produit)} : ${s.nb} carte(s)</td><td>${fmt(s.cotise)}</td><td colspan="4"></td><td>${v(s.avance)}</td><td>${v(s.frais_service)}</td><td></td></tr>`).join('');
+  const z = $('#impression'); z.className = 'f-a4l';
+  z.innerHTML = `<div class="pf-imp"><h2>${esc((D().agence && D().agence.nom) || S.session.agence_nom || '')} · Portefeuille de ${esc(r.collecteur_nom)}</h2>
+    <div class="pf-ent">Édité le ${dateFr(r.genere_le)} · cartes ${E}, ${PR}${f.retard ? ', en retard seulement' : ''} · tri : ${TRI} · <b>Lot ${r.lot} sur ${r.nb_lots}</b> (${r.nb_total} carte(s) au total)</div>
+    <table class="perf pf-tab"><thead><tr>${ent.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${corps}${st}
+    <tr class="perf-total"><td colspan="6">Total du lot : ${r.totaux.nb} carte(s)</td><td>${fmt(r.totaux.cotise)}</td><td colspan="4"></td><td>${v(r.totaux.avance)}</td><td>${v(r.totaux.frais_service)}</td><td></td></tr></tbody></table>
+    <div class="pf-pied">Avance = montant avant frais de service, avances d'avant la migration comprises ; les remboursements ne sont pas retranchés. Totaux du lot ${r.lot} sur ${r.nb_lots}.</div></div>`;
+  let sp = $('#style-page'); if (!sp) { sp = document.createElement('style'); sp.id = 'style-page'; document.head.appendChild(sp); }
+  sp.textContent = '@page { size: A4 landscape; margin: 8mm; }';
+  setTimeout(() => window.print(), 80);
+}
 
 VUES.client = (p) => {
   const c = client(p.id);
@@ -1619,8 +1813,8 @@ VUES.client = (p) => {
     const pct = Math.min(100, Math.round(100 * (st.cotise_tontine + st.cotise_epargne) / Math.max(1, st.total_tontine + st.total_epargne)));
     return `<div class="carte">
       <div class="ligne"><b>${esc(k.libelle)}</b><span class="badge">${cc.nouvelle ? 'Nouvelle carte' : 'Carte ' + esc(k.id)}</span></div>
-      <div class="doux">Carnet ${esc(k.carnet_numero)} · carte n° ${esc(cc.carte.numero)} · du ${dateFr(cc.carte.date_debut)} au ${dateFr(st.date_fin)}</div>
-      <div class="doux">Mise : ${fmt(k.mise_tontine)}${k.mise_epargne ? ' + épargne ' + fmt(k.mise_epargne) : ''} ${k.pas_jours >= 28 ? 'par mois' : k.pas_jours > 1 ? 'par semaine' : 'par jour'}</div>
+      <div class="doux">Carnet ${esc(k.carnet_id)} (n° ${esc(k.carnet_numero)} du contrat) · carte n° ${esc(cc.carte.numero)} · du ${dateFr(cc.carte.date_debut)} au ${dateFr(st.date_fin)}</div>
+      <div class="doux">Mise : ${fmt(k.mise_tontine)}${k.mise_epargne ? ' + épargne ' + fmt(k.mise_epargne) : ''} ${k.pas_jours >= 28 ? 'par mois' : k.pas_jours > 1 ? 'par semaine' : 'par jour'}${agnCommissionParMois(k, k, 'T') ? ' · commission : une mise par mois payé' : ''}</div>
       ${cc.nouvelle ? `<div class="alerte">La carte ${esc(k.id)} est terminée${vivante(k) ? ' (à débourser)' : ''}. Le prochain versement ouvrira la carte suivante.</div>` : ''}
       <div class="ligne" style="margin-top:6px"><span>Jours payés <b>${st.pcn}/${k.nb_echeances}</b></span><span>Cotisé <b>${fmt(st.cotise_tontine + st.cotise_epargne)}</b></span></div>
       <div class="barre-progres"><i style="width:${pct}%"></i></div>
@@ -1652,7 +1846,7 @@ VUES.client = (p) => {
     ${(d.prets || []).filter((x) => x.client_id === c.id).map((x) => `<div class="carte"><div class="ligne"><b>Prêt ${esc(x.id)}</b><span class="badge">${esc(LIB_PRET[x.statut] || x.statut)}</span></div><div class="doux">${fmt(x.montant)} ${SYMB} · ${x.duree_mois} mois · reste dû ${fmt(x.reste_du)} ${SYMB}</div>${x.retard ? `<div class="alerte rouge">Retard : ${fmt(x.retard)} ${SYMB}</div>` : ''}<button class="btn second" data-vp="1">Voir les prêts</button></div>`).join('')}
     ${(d.credits || []).filter((x) => x.client_id === c.id).map((x) => `<div class="carte"><div class="ligne"><b>Crédit ${esc(x.carte_id)}</b><span class="badge">${esc(LIB_CREDIT[x.statut] || x.statut)}</span></div><div class="doux">${fmt(x.montant)} ${SYMB} + frais ${fmt(x.frais)} = ${fmt(x.du)} ${SYMB} · reste ${fmt(x.reste)} ${SYMB}</div>${x.retard ? `<div class="alerte rouge">Retard : ${fmt(x.retard)} ${SYMB}</div>` : ''}<button class="btn second" data-vc="1">Voir les crédits</button></div>`).join('')}
     ${c.kyc ? `<div class="carte"><div class="ligne"><b>Dossier KYC</b><span class="badge ${c.kyc.niveau === 'INCOMPLET' ? 'rouge' : ''}">${{ INCOMPLET: 'Incomplet', STANDARD: 'Standard', RENFORCE: 'Renforcé' }[c.kyc.niveau]}</span></div>${c.kyc.manques.length ? `<div class="doux">À compléter : ${c.kyc.manques.map(esc).join(', ')}</div>` : ''}${c.kyc.expire === 'BIENTOT' ? `<div class="alerte">La pièce expire le ${dateFr(c.piece_expire)}</div>` : ''}</div>` : ''}
-    ${navigator.onLine ? '<button class="btn second plein" id="relc">Relevé certifié</button>' : ''}
+    ${navigator.onLine ? '<button class="btn second plein" id="relc">Relevé certifié</button> <button class="btn second plein" id="cptc">Comptes du client</button>' : ''}${navigator.onLine && d.agence.retrait_groupe && !estRole('COLLECTEUR') ? ' <button class="btn second plein" id="rgc">Retirer plusieurs cartes</button>' : ''}
     <div class="doux">Frais d'ouverture : ${c.frais_ouverture_paye ? 'payés' : c.frais_ouverture_exempt ? 'non dus (client antérieur)' : 'non payés'}</div>
     ${(() => { const se = soldeEpargneLocal(c); return `<div class="ligne"><span>Compte épargne</span><b>${fmt(se)} ${SYMB}</b></div>${se < 0 ? `<div class="alerte rouge">Reste à devoir sur l'épargne : ${fmt(-se)} ${SYMB}</div>` : ''}`; })()}</div>
     ${blocs || '<p class="doux">Aucune carte active.</p>'}
@@ -1717,6 +1911,8 @@ VUES.client = (p) => {
   surClic('#modif', () => enLigneRequis() && aller('client_form', { id: c.id }));
   surClic('[data-vc]', () => aller('credits'));
   surClic('#relc', () => aller('releve_certifie', { client: c.id }));
+  surClic('#cptc', () => aller('comptes_client', { client: c.id }));
+  surClic('#rgc', () => aller('retrait_groupe', { client: c.id }));
   surClic('#ouvrir', () => enLigneRequis() && aller('carte_form', { client: c.id }));
   surClic('#historique', () => aller('historique', { client: c.id }));
   surClic('#espace', () => aller('espace_qr', { client: c.id }));
@@ -1832,7 +2028,7 @@ VUES.carte_form = (p) => {
     const x = condN(base, Number($('#cyc').value) || 1);
     const ep = x.type_produit === 'EPARGNE_TONTINE';
     $('#blocE').hidden = !ep;
-    $('#infos').textContent = `${x.nb_echeances} échéances · ${x.prelev_tontine} mise(s) de commission${ep ? ' + ' + x.prelev_epargne + ' sur l\'épargne' : ''} · tontine ${x.mise_min_tontine}–${x.mise_max_tontine}${ep ? ` · épargne ${x.mise_min_epargne}–${x.mise_max_epargne}` : ''} · frais : ${String(x.regime_frais).toLowerCase()} ${x.montant_frais || ''}`;
+    $('#infos').textContent = `${x.nb_echeances} échéances · ${x.prelev_tontine} mise(s) de commission${ep ? ' + ' + x.prelev_epargne + ' sur l\'épargne' : ''}${agnCommissionParMois({ commission_rythme: (D().agence || {}).commission_rythme }, x, 'T') ? ', une par mois de 31 échéances' : ''} · tontine ${x.mise_min_tontine}–${x.mise_max_tontine}${ep ? ` · épargne ${x.mise_min_epargne}–${x.mise_max_epargne}` : ''} · frais : ${String(x.regime_frais).toLowerCase()} ${x.montant_frais || ''}`;
     const mt = Number($('#mt').value) || 0, me = ep ? Number($('#me').value) || 0 : 0;
     if (mt && $('#deb').value) {
       const ech = agnEcheancier($('#deb').value, Number(x.nb_echeances), x.jours_exclus, x.dates_exclues);
@@ -2056,9 +2252,9 @@ VUES.recus = () => {
     <td class="n">${fmt(r.montant)}</td><td><span class="badge ${r.statut === 'ANOMALIE' || r.statut === 'ERREUR' ? 'rouge' : r.statut === 'EN_ATTENTE' ? 'orange' : ''}">${esc(STATUT_LIBELLE[r.statut] || r.statut)}</span></td></tr>`).join('')}</table>`
     : '<p class="doux">Aucun reçu aujourd\'hui sur ce téléphone.</p>');
   surClic('tr[data-g]', (el) => aller('recu', { guid: el.dataset.g }));
-  if (controleImpression() && estRole('ADMIN', 'CHEF') && navigator.onLine) apiOk('impressions_echecs').then((x) => {   // v5.56 : impressions ratées signalées par les collecteurs
+  if (estRole('ADMIN', 'CHEF') && navigator.onLine) apiOk('impressions_echecs').then((x) => {   // v5.56 : impressions ratées signalées par les collecteurs
     if (!x.liste.length || !$('#vue')) return;
-    $('#vue').insertAdjacentHTML('beforeend', `<div class="carte"><b>Impressions signalées comme ratées</b><table><tr><th>Date</th><th>Reçu</th><th>Collecteur</th></tr>${x.liste.slice(0, 30).map((y) => `<tr><td>${esc(y.date)}</td><td>${esc(y.recu)}</td><td>${esc(y.login)}</td></tr>`).join('')}</table></div>`);
+    $('#vue').insertAdjacentHTML('beforeend', `<div class="carte"><b>Impressions signalées comme ratées</b><table><tr><th>Date</th><th>Reçu</th><th>Collecteur</th><th>Motif</th></tr>${x.liste.slice(0, 30).map((y) => `<tr><td>${esc(y.date)}</td><td>${esc(y.recu)}</td><td>${esc(y.login)}</td><td>${esc(y.motif || 'Impression ratée')}</td></tr>`).join('')}</table></div>`);
   }).catch(() => {});
 };
 
@@ -2139,12 +2335,12 @@ VUES.espace_qr = (p) => {
     if (r.pin) pinVu = r.pin;
     if (!r.jeton) { afficher(`<div class="alerte">Le lien de ${esc(c.nom)} est révoqué.</div><button class="btn plein" id="nouv">Créer un nouveau lien</button>`); surClic('#nouv', (b) => action(b, () => charger({ renouveler: true }))); return; }
     const url = urlEspace(r.jeton);
-    const q = qrcode(0, 'M'); q.addData(url); q.make();
+    const qrHtml = qrSvg(url, 6, null);
     afficher(`${pinVu ? `<div class="alerte"><b>Code PIN de ${esc(c.nom)}</b><div style="font-size:2rem;letter-spacing:.4em;text-align:center;margin:8px 0" id="pinvu">${esc(pinVu)}</div><div class="doux">Dites ce code au client. Il ne sera plus affiché ensuite.</div><button class="btn plein" id="pinnote">J'ai noté le code</button></div>` : ''}<div class="carte" style="text-align:center"><b>${esc(c.nom)} ${esc(c.prenom || '')}</b>
-      <div class="doux">Le client scanne ce QR code pour voir ses soldes (lecture seule).</div>
-      <div style="max-width:260px;margin:12px auto">${q.createSvgTag(6, 0)}</div>
-      <div class="doux" style="word-break:break-all">${esc(url)}</div></div>
+      ${qrHtml ? `<div class="doux">Le client scanne ce QR code pour voir ses soldes (lecture seule).</div><div style="max-width:260px;margin:12px auto">${qrHtml}</div>` : `<div class="alerte">${MENTION_QR}. Envoyez ce lien au client (lecture seule).</div>`}
+      <div class="doux" style="word-break:break-all">${esc(url)}</div>${qrHtml ? '' : '<button class="btn second plein" id="cplien">Copier le lien</button>'}</div>
       ${estRole('CHEF', 'ADMIN') ? '<button class="btn second plein" id="renouv">Remplacer le lien (l\'ancien QR ne marchera plus)</button><button class="btn danger plein" id="revoq">Révoquer le lien</button>' : ''}${D().peut_pin_reinit ? '<button class="btn second plein" id="pinr">Nouveau code PIN</button>' : ''}`);
+    surClic('#cplien', () => { try { navigator.clipboard.writeText(url).then(() => toast('Lien copié'), () => toast('Copie impossible : sélectionnez le lien')); } catch (e) { toast('Copie impossible : sélectionnez le lien'); } });
     surClic('#pinnote', () => { pinVu = ''; charger(); });
     surClic('#pinr', (b) => action(b, async () => { if (confirm('Générer un nouveau code PIN pour ce client ? L\'ancien code ne marchera plus.')) { const x = await apiOk('espace_pin_reinit', { client_id: c.id }); pinVu = x.pin; await charger(); } }));
     surClic('#renouv', (b) => action(b, async () => { if (confirm('Remplacer le lien ? L\'ancien QR code ne fonctionnera plus.')) await charger({ renouveler: true }); }));
@@ -2522,9 +2718,10 @@ VUES.releve = (p) => {
     const peutAnnuler = estRole('CHEF', 'ADMIN');
     const cfgAnn = (D().agence || {}).annulation || {};
     const jourLibre = (o) => cfgAnn.jour_libre && (cfgAnn.jour_types || []).includes(o.type) && String(o.date_serveur).slice(0, 10) === aujourdhui();
-    const fluxAnn = !peutAnnuler && ((D().agence || {}).annulation || {}).flux === 'DEMANDE';
+    const fluxAnn = ((D().agence || {}).annulation || {}).flux === 'DEMANDE';
+    const direct = (o) => estRole('ADMIN') || (peutAnnuler && (o.utilisateur !== moi().login || o.statut === 'ANOMALIE'));   // v6.04 : le chef passe par une demande pour ses propres saisies
     afficher(`<div class="carte"><b>${esc(r.client.nom)} ${esc(r.client.prenom || '')}</b>
-      <div class="doux">${esc(k.libelle)} · carte ${esc(k.id)} · carnet ${esc(k.carnet_numero)} · ${esc(libCarte(k))}</div>
+      <div class="doux">${esc(k.libelle)} · carte ${esc(k.id)} · carnet ${esc(k.carnet_id)} · ${esc(libCarte(k))}</div>
       <div class="doux">Du ${dateFr(k.date_debut)} au ${dateFr(k.date_fin)} · mise ${fmt(k.mise_tontine)}${k.mise_epargne ? ' + ' + fmt(k.mise_epargne) : ''}</div>
       <table style="margin-top:8px">
         <tr><td>Position (PCN)</td><td class="n">${st.pcn}/${k.nb_echeances}</td></tr>
@@ -2539,24 +2736,24 @@ VUES.releve = (p) => {
       <h3>Opérations</h3>
       <table><tr><th>Date</th><th>Opération</th><th class="n">Montant</th>${peutAnnuler || fluxAnn ? '<th></th>' : ''}</tr>
       ${r.operations.map((o) => `<tr><td>${dateFr(o.date_terrain)}</td><td>${esc(TYPE_LIBELLE[o.type] || o.type)}<div class="doux">${esc(o.recu || '')} · ${esc(STATUT_LIBELLE[o.statut] || o.statut)}${o.motif ? ' · ' + esc(o.motif) : ''}</div></td>
-        <td class="n">${fmt(o.montant)}</td>${peutAnnuler ? `<td>${o.statut !== 'ANNULEE' && o.type !== 'ANNULATION' ? `<button class="btn second" data-ann="${esc(o.guid)}">Annuler</button>` : ''}</td>` : fluxAnn ? `<td>${['VALIDE', 'ANOMALIE'].includes(o.statut) && o.utilisateur === moi().login ? (jourLibre(o) ? `<button class="btn second" data-adj="${esc(o.guid)}">Annuler (aujourd'hui)</button>` : `<button class="btn second" data-dan="${esc(o.guid)}">Demander l'annulation</button>`) : ''}</td>` : ''}</tr>`).join('')}</table>
+        <td class="n">${fmt(o.montant)}</td>${direct(o) ? `<td>${o.statut !== 'ANNULEE' && o.type !== 'ANNULATION' ? `<button class="btn second" data-ann="${esc(o.guid)}">Annuler</button>` : ''}</td>` : fluxAnn || peutAnnuler ? `<td>${fluxAnn && o.type !== 'ANNULATION' && ['VALIDE', 'ANOMALIE'].includes(o.statut) && o.utilisateur === moi().login ? (jourLibre(o) ? `<button class="btn second" data-adj="${esc(o.guid)}">Annuler (aujourd'hui)</button>` : `<button class="btn second" data-dan="${esc(o.guid)}">Demander l'annulation</button>`) : ''}</td>` : ''}</tr>`).join('')}</table>
       <button class="btn second plein" id="imp">Imprimer le relevé</button>`);
     surClic('[data-adj]', (el) => action(el, async () => {
       const motif = prompt('Motif de l\'annulation (obligatoire) :');
       if (!motif) return;
-      await apiOk('annulation_directe', { guid: uuid(), cible: el.dataset.adj, motif });
+      await apiAnnuler('annulation_directe', { guid: uuid(), cible: el.dataset.adj, motif });
       toast('Opération annulée'); await synchroniser(true); rafraichir();
     }));
     surClic('[data-dan]', (el) => action(el, async () => {
       const motif = prompt('Motif de la demande d\'annulation (obligatoire) :');
       if (!motif) return;
       await apiOk('annulation_demander', { guid: uuid(), cible: el.dataset.dan, motif });
-      toast('Demande envoyée au chef d\'agence', 5000); rafraichir();
+      toast('Demande envoyée', 5000); rafraichir();
     }));
     surClic('[data-ann]', (el) => action(el, async () => {
       const motif = prompt('Motif de l\'annulation (obligatoire) :');
       if (!motif) return;
-      await apiOk('annuler', { guid: uuid(), cible: el.dataset.ann, motif });
+      await apiAnnuler('annuler', { guid: uuid(), cible: el.dataset.ann, motif });
       toast('Opération annulée'); await synchroniser(true); rafraichir();
     }));
     surClic('#imp', () => {
@@ -2594,6 +2791,8 @@ VUES.debourser = (p) => {
     const plafond = Math.max(0, Math.floor((Number(st.deboursement_brut || k.deboursement_brut) || 0) * (Number(k.avance_plafond_pct) || 0) / 100) - avances);
     const penDe = (base) => (k.penalite_type === 'FIXE' ? Number(k.penalite_valeur) : k.penalite_type === 'POURCENT' ? Math.round(base * Number(k.penalite_valeur) / 100) : 0) || 0;
     let mode = anticipe ? 'RETRAIT_ANTICIPE' : 'BOUCLE';
+    const minAv = Number(r.client && r.client.deboursement_pcn_min), avanceAuto = anticipe && !finIncomplete && !p.demande && minAv >= 0 && Number(st.pcn) >= minAv && plafond > 0;   // v5.73 : jours payés atteints, plafond disponible : « Avance » est proposée d'office
+    if (avanceAuto) mode = 'DEMANDE';
     if (payer) mode = p.dmode === 'AVANCE' ? 'DEMANDE' : p.dmode === 'RETRAIT_ANTICIPE' ? 'RETRAIT_ANTICIPE' : 'BOUCLE';
     const rg = (D().agence || {}).restitution || { defaut: 'TONTINE', flux: true, permis: true };
     const demandeEp = payer && p.drest && p.drest !== 'TONTINE';
@@ -2628,9 +2827,9 @@ VUES.debourser = (p) => {
       ${mode === 'BOUCLE' ? '<div class="alerte">Demande de déboursement d\'une carte clôturée : cotisation nette, aucun frais de service, aucune pénalité.</div>' : (finIncomplete ? `<div class="alerte rouge">Carte terminée non entièrement cotisée : ${regleFin === 'AUCUNE' ? 'aucune retenue' : regleFin === 'PENALITE_ET_FRAIS' ? 'pénalité et frais de service' : 'pénalité seule, pas de frais de service'} (politique de l\'agence).</div>` : '<div class="alerte rouge">Retrait avant la fin de la carte : la pénalité de l\'agence s\'applique, pas de frais de service.</div>')}`;
     };
     afficher(`<div class="carte"><b>${esc(r.client.nom)} ${esc(r.client.prenom || '')}</b><div class="doux">${esc(k.libelle)} · carte ${esc(k.id)}</div>
-      ${anticipe && !finIncomplete ? `<div style="margin:8px 0"><label><input type="radio" name="md" value="RETRAIT_ANTICIPE" checked> Retrait anticipé, le client arrête</label><br>
-        <label><input type="radio" name="md" value="DEMANDE"> Avance sur cotisations, le client continue</label></div>
-        <div id="zdm" hidden><label>Montant demandé<input id="dm" type="number" inputmode="numeric" min="1" max="${plafond}" placeholder="max ${fmt(plafond)}"></label></div>` : ''}
+      ${anticipe && !finIncomplete ? `<div style="margin:8px 0"><label><input type="radio" name="md" value="RETRAIT_ANTICIPE" ${avanceAuto ? '' : 'checked'}> Retrait anticipé, le client arrête</label><br>
+        <label><input type="radio" name="md" value="DEMANDE" ${avanceAuto ? 'checked' : ''}> Avance sur cotisations, le client continue</label></div>
+        <div id="zdm" ${avanceAuto ? '' : 'hidden'}><label>Montant de l'avance${estRole('ADMIN') ? '' : ' (fixé au plafond)'}<input id="dm" type="number" inputmode="numeric" min="1" max="${plafond}" value="${plafond}" ${estRole('ADMIN') ? '' : 'readonly'} placeholder="max ${fmt(plafond)}"></label>${estRole('ADMIN') ? '<div class="doux">Vous pouvez diminuer ce montant, jamais le dépasser.</div>' : ''}</div>` : ''}
       ${demandeEp && !rg.permis ? '<div class="alerte rouge">Cette demande rend de l\'épargne au client : vous n\'avez pas le droit de payer une restitution d\'épargne.</div>' : ''}
       ${rg.permis && (restituable > 0 || payer) ? `<div id="zrs" class="carte" style="margin:8px 0"><b>Rendre au client</b>
         ${[['TONTINE', 'La tontine seule'], ['LES_DEUX', 'La tontine et l\'épargne'], ['EPARGNE', 'L\'épargne seule (la tontine nette est versée à son compte épargne)']].map(([v, l]) => `<label style="display:flex;align-items:center;gap:10px;margin:6px 0"><input type="radio" name="rs" value="${v}" style="width:auto;flex:none" ${v === rsInit ? 'checked' : ''}><span>${l}</span></label>`).join('')}
@@ -2682,9 +2881,10 @@ VUES.debourser = (p) => {
           .concat(res.penalite ? [['Pénalité' + (res.retenues_sur_epargne ? ' (épargne)' : ''), fmt(res.penalite)]] : res.penalite_exoneree ? [['Pénalité exonérée', fmt(res.penalite_exoneree)]] : [])
           .concat(res.dette_remboursee ? [['Dette remboursée', fmt(res.dette_remboursee)]] : []).concat(res.dette_restante ? [['Reste à devoir', fmt(res.dette_restante)]] : [])
           .concat(res.etat.cotise_epargne ? [['Commission épargne', fmt(res.etat.commission_epargne)]] : []).concat(res.epargne_restituee ? [['Épargne rendue au client', fmt(res.epargne_restituee)]] : []).concat(res.tontine_vers_epargne ? [['Tontine versée à son compte épargne', fmt(res.tontine_vers_epargne)]] : []).concat([['Solde épargne', fmt(res.solde_epargne)]]);
-      S.recus[g] = { guid: g, recu: 'D-' + g.slice(0, 6).toUpperCase(), type: 'DEBOURSEMENT', date: dateHeureLocale(), statut: 'VALIDE', montant: res.net + (res.epargne_restituee || 0), login: moi().login,
+      const op = res.operation || {};   // v6.08 : numéro, montant et date enregistrés par l'agence, pour que le QR se vérifie
+      S.recus[g] = { guid: g, recu: op.recu, qr: agnQrRecu(op.recu, op.montant, k.id, op.date, S.session.secret_recu), type: 'DEBOURSEMENT', date: dateHeureLocale(), statut: op.statut || 'VALIDE', montant: res.net + (res.epargne_restituee || 0), login: moi().login,
         code_collecteur: moi().code_collecteur, client: `${c.nom} ${c.prenom || ''}`, client_tel: c.telephone, carte_id: k.id, carnet: k.carnet_numero,
-        libelle: (mode === 'DEMANDE' ? 'Avance sur cotisations - ' : mode === 'BOUCLE' ? 'Demande de déboursement - ' : 'Retrait anticipé - ') + k.libelle, extra };
+        libelle: (mode === 'DEMANDE' ? 'Avance sur cotisations - ' : mode === 'BOUCLE' ? 'Demande de déboursement - ' : finIncomplete ? 'Retrait (carte terminée, non remplie) - ' : 'Retrait anticipé - ') + k.libelle, extra };
       await sauver('recus'); await enregistrerPhotosChoisies([['justif', 'JUSTIFICATIF', g]]); await synchroniser(true);
       aller('recu', { guid: g, imprimer: true }, true);
     }));
@@ -2736,7 +2936,7 @@ VUES.anomalies = () => {
   surClic('[data-rv]', (el) => action(el, async () => { await apiOk('revalider', { guid: el.dataset.rv }); toast('Opération régularisée'); await synchroniser(true); rafraichir(); }));
   surClic('[data-an]', (el) => action(el, async () => {
     const motif = prompt('Motif de l\'annulation (obligatoire) :'); if (!motif) return;
-    await apiOk('annuler', { guid: uuid(), cible: el.dataset.an, motif }); toast('Opération annulée'); await synchroniser(true); rafraichir();
+    await apiAnnuler('annuler', { guid: uuid(), cible: el.dataset.an, motif }); toast('Opération annulée'); await synchroniser(true); rafraichir();
   }));
 };
 
@@ -2754,10 +2954,10 @@ VUES.utilisateur = (p) => {
   const u = (D().utilisateurs || []).find((x) => x.login === p.login) || {};
   titre(p.login ? 'Modifier un utilisateur' : 'Nouvel utilisateur');
   afficher(`<div class="carte">
-    <label>Identifiant</label><input id="lg" value="${esc(u.login || '')}" ${p.login ? 'readonly' : ''} autocapitalize="none">
-    <label>Nom</label><input id="nom" value="${esc(u.nom || '')}">
+    <label>Nom (prénom puis nom)</label><input id="nom" value="${esc(u.nom || '')}">
+    <label>Code (identifiant de connexion et code sur les reçus)</label><input id="lg" value="${esc(p.login ? (u.code_collecteur || u.login) : '')}" ${p.login ? 'readonly' : ''} autocapitalize="characters" maxlength="8" placeholder="proposé à partir du nom">
+    ${p.login ? '<div class="doux">Le code ne change plus après la création.</div>' : '<div class="doux" id="lgmsg">Saisissez le nom : un code est proposé (modifiable : 3 à 8 lettres ou chiffres, sans espace). Il doit être libre sur tout le système.</div>'}
     <label>Rôle</label><select id="role">${Object.keys(ROLE_LIBELLE).map((r) => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${ROLE_LIBELLE[r]}</option>`).join('')}</select>
-    <label>Code (sur les reçus, ex. COL07)</label><input id="code" value="${esc(u.code_collecteur || '')}" autocapitalize="characters">
     <label>Téléphone</label><input id="tel" value="${esc(u.telephone || '')}">
     <label>Actif</label><select id="actif"><option>OUI</option><option ${u.actif === 'NON' ? 'selected' : ''}>NON</option></select>
     <label>Peut envoyer les confirmations de tous les clients</label><select id="conf"><option>NON</option><option ${u.envoi_confirmations ? 'selected' : ''}>OUI</option></select>
@@ -2769,13 +2969,20 @@ VUES.utilisateur = (p) => {
     <label>Solde à laisser (${SYMB}, si « Solde à laisser »)</label><input id="trl" inputmode="numeric" value="${esc(u.transfert_laisser === undefined ? '' : u.transfert_laisser)}" placeholder="valeur du rôle">
     <label>${p.login ? 'Nouveau mot de passe (laisser vide pour ne pas changer)' : 'Mot de passe'}</label><input id="mdp" type="text" autocomplete="off">
     <button class="btn plein" id="ok">Enregistrer</button></div>`);
+  if (!p.login) $('#nom').addEventListener('change', async () => {
+    const nom = $('#nom').value.trim(); if (!nom || $('#lg').dataset.saisi) return;
+    try { const r = await apiOk('code_proposer', { nom }); $('#lg').value = r.code; $('#lgmsg').textContent = 'Code proposé : ' + r.code + ' (modifiable).'; }
+    catch (e) { $('#lgmsg').textContent = e.message; }
+  });
+  if (!p.login) $('#lg').addEventListener('input', () => { $('#lg').dataset.saisi = '1'; });
   surClic('#ok', (b) => action(b, async () => {
     const telU = numeroConfirme($('#tel').value);
-    await apiOk('utilisateur_enregistrer', { utilisateur: { login: $('#lg').value, nom: $('#nom').value, role: $('#role').value, code_collecteur: $('#code').value,
+    const code = $('#lg').value.trim().toUpperCase();
+    await apiOk('utilisateur_enregistrer', { utilisateur: { nouveau: !p.login, login: p.login || code.toLowerCase(), nom: $('#nom').value, role: $('#role').value, code_collecteur: code,
       telephone: telU, actif: $('#actif').value, mdp: $('#mdp').value, envoi_confirmations: $('#conf').value, validateur_groupe: $('#vg') ? $('#vg').value : undefined } });
-    if ($('#pl').value.trim() !== String(u.plafond_caisse === undefined ? '' : u.plafond_caisse)) await apiOk('plafond_caisse_regler', { login: $('#lg').value, valeur: $('#pl').value.trim() });
-    if ($('#trg').value !== String(u.transfert_regle || '') || $('#trl').value.trim() !== String(u.transfert_laisser === undefined ? '' : u.transfert_laisser)) await apiOk('transfert_regle_regler', { login: $('#lg').value, regle: $('#trg').value, laisser: $('#trl').value.trim() });
-    if ($('#prr').value !== String(u.pin_reinit || '')) await apiOk('pin_reinit_regler', { login: $('#lg').value, valeur: $('#prr').value });
+    if ($('#pl').value.trim() !== String(u.plafond_caisse === undefined ? '' : u.plafond_caisse)) await apiOk('plafond_caisse_regler', { login: p.login || $('#lg').value.trim().toLowerCase(), valeur: $('#pl').value.trim() });
+    if ($('#trg').value !== String(u.transfert_regle || '') || $('#trl').value.trim() !== String(u.transfert_laisser === undefined ? '' : u.transfert_laisser)) await apiOk('transfert_regle_regler', { login: p.login || $('#lg').value.trim().toLowerCase(), regle: $('#trg').value, laisser: $('#trl').value.trim() });
+    if ($('#prr').value !== String(u.pin_reinit || '')) await apiOk('pin_reinit_regler', { login: p.login || $('#lg').value.trim().toLowerCase(), valeur: $('#prr').value });
     toast('Utilisateur enregistré'); await synchroniser(true); retour();
   }));
 };
@@ -2986,12 +3193,41 @@ VUES.transferts_ag = () => {
   }).catch((e) => { if (actif()) afficher(`<div class="alerte rouge">${esc(e.message)}</div>`); });
 };
 
+/** v5.73 : l'éditeur AGN accorde l'archivage, la reprise et la santé, administrateur par administrateur. */
+VUES.droits_agn = () => {
+  const actif = ecranActif();
+  titre('Droits AGN');
+  afficher('<p class="doux">Chargement…</p>');
+  apiOk('droits_agn_liste').then((r) => {
+    if (!actif()) return;
+    const lib = r.droits;
+    afficher(`<div class="carte"><p class="doux">Par défaut, un administrateur n'a aucun de ces droits. Cochez ceux que vous lui accordez.</p>
+      ${r.liste.map((x) => `<div class="carte"><b>${esc(x.nom || x.login)}</b> <span class="doux">${x.type === 'groupe' ? 'administrateur de groupe' + (x.groupe ? ' ' + esc(x.groupe) : '') : 'administrateur d\'agence'} · ${esc(x.login)}</span>
+        ${Object.keys(lib).map((k) => `<label style="display:block"><input type="checkbox" data-dl="${esc(x.login)}" data-dk="${k}" ${x.droits.includes(k) ? 'checked' : ''}> ${esc(lib[k])}</label>`).join('')}</div>`).join('') || '<p class="doux">Aucun administrateur.</p>'}
+      <div class="carte"><b>Administrateur de groupe pas encore entré dans cette agence</b>
+        <label>Identifiant dans le Maître<input id="dgl" autocapitalize="none" placeholder="ex. jean"></label>
+        ${Object.keys(lib).map((k) => `<label style="display:block"><input type="checkbox" data-dn="${k}"> ${esc(lib[k])}</label>`).join('')}
+        <button class="btn second" id="dgo">Accorder</button></div></div>`);
+    document.querySelectorAll('[data-dl]').forEach((el) => el.addEventListener('change', () => action(el, async () => {
+      const l = el.dataset.dl, cases = [...document.querySelectorAll('[data-dl="' + l + '"]')];
+      await apiOk('droits_agn_enregistrer', { login: l, droits: cases.filter((c) => c.checked).map((c) => c.dataset.dk) });
+      toast('Droits enregistrés', 2500);
+    })));
+    surClic('#dgo', (b) => action(b, async () => {
+      const l = $('#dgl').value.trim(); if (!l) throw new Error('Saisissez l\'identifiant de l\'administrateur de groupe');
+      await apiOk('droits_agn_enregistrer', { login: l, droits: [...document.querySelectorAll('[data-dn]')].filter((c) => c.checked).map((c) => c.dataset.dn) });
+      toast('Droits enregistrés', 2500); aller('droits_agn', {}, true);
+    }));
+  }).catch((e) => { if (actif()) afficher(`<div class="alerte rouge">${esc(e.message)}</div>`); });
+};
+
 VUES.archivage = () => {
   const actif = ecranActif();
   titre('Archivage');
   afficher('<p class="doux">Chargement…</p>');
   apiOk('archivage_etat').then((r) => {
     if (!actif()) return;
+    if (!r.voit_archivage) { afficher(`<div class="carte"><b>Santé du classeur</b>${r.sante ? `<div class="alerte ${r.sante.feu === 'ROUGE' ? 'rouge' : ''}"><b>${esc(r.sante.feu)}</b> — ${esc(r.sante.message)}</div>` : '<p class="doux">Aucune mesure reçue pour l\'instant.</p>'}</div>`); return; }
     const dn = r.dernier, total = r.tables.reduce((t, x) => t + x.a_archiver, 0);
     afficher(`<div class="carte"><p class="doux">Les anciennes lignes de ces tables partent vers un fichier Google Drive (un par année), jamais avant que la copie soit vérifiée. Les opérations des cartes terminées (périodes de caisse closes) sont archivées avec des reports mensuels : soldes inchangés, relevés lus dans l'archive. Les reçus et soldes ne bougent pas.
       Automatique le 1er du mois : <b>${r.actif ? 'activé' : 'désactivé'}</b> (réglage « archivage_actif » dans les paramètres).</p>
@@ -3019,7 +3255,7 @@ VUES.droits = () => {
   apiOk('droits').then((r) => {
     if (!actif()) return;
     const users = (D().utilisateurs || []).filter((u) => u.actif !== 'NON');
-    const nomT = { PRET_RETRAIT: 'Retrait sur prêt', PRET_ENCAISSEMENT: 'Encaissement de prêt', OUVERTURE_CARTE: 'Création de carte', COTISATION: 'Cotisation (dépôt)', DEBOURSEMENT: 'Retrait ou déboursement de carte', DEPENSE: 'Dépense', RETRAIT_EPARGNE: 'Retrait d\'épargne', RESTITUTION_EPARGNE: 'Restitution d\'épargne au déboursement', PRODUIT_DIVERS: 'Recette diverse', VIREMENT_CLIENT: 'Virement entre clients', TG_VOIR: 'Tontine de groupe : voir', TG_CREER: 'Tontine de groupe : créer et régler', TG_MEMBRES: 'Tontine de groupe : gérer les membres', TG_ORDRE: 'Tontine de groupe : valider l\'ordre', TG_VERSEMENT: 'Tontine de groupe : enregistrer et valider un versement', TG_CAGNOTTE: 'Tontine de groupe : verser la cagnotte', TG_EXONERER: 'Tontine de groupe : exonérer une pénalité', TG_RESPONSABLE: 'Tontine de groupe : désigner un responsable' };
+    const nomT = { PRET_RETRAIT: 'Retrait sur prêt', PRET_ENCAISSEMENT: 'Encaissement de prêt', OUVERTURE_CARTE: 'Création de carte', COTISATION: 'Cotisation (dépôt)', DEBOURSEMENT: 'Retrait ou déboursement de carte', DEPENSE: 'Dépense', RETRAIT_EPARGNE: 'Retrait d\'épargne', RESTITUTION_EPARGNE: 'Restitution d\'épargne au déboursement', PRODUIT_DIVERS: 'Recette diverse', VIREMENT_CLIENT: 'Virement entre clients', TG_VOIR: 'Tontine de groupe : voir', TG_CREER: 'Tontine de groupe : créer et régler', TG_MEMBRES: 'Tontine de groupe : gérer les membres', TG_ORDRE: 'Tontine de groupe : valider l\'ordre', TG_VERSEMENT: 'Tontine de groupe : enregistrer et valider un versement', TG_CAGNOTTE: 'Tontine de groupe : verser la cagnotte', TG_EXONERER: 'Tontine de groupe : exonérer une pénalité', TG_RESPONSABLE: 'Tontine de groupe : désigner un responsable', RELEVE_DETAILLE: 'Relevé du client : versions détaillées (compte, tontine, épargne)' };
     const nomC = { TOUS: 'Tous les comptes', EPARGNE: 'Épargne', EPARGNE_TONTINE: 'Épargne tontine', TONTINE_SIMPLE: 'Tontine simple', ADOGBE: 'Adogbè' };
     const nomB = (l) => l.startsWith('GROUPE:') ? 'Groupe ' + l.slice(7) : l.startsWith('ROLE:') ? 'Rôle ' + l.slice(5) : l;
     const circuits = {};
@@ -3064,8 +3300,34 @@ VUES.droits = () => {
           <select id="cn${i}">${optionsMode}</select><input id="cp${i}" inputmode="numeric" placeholder="Pourcentage (si mode Pourcentage)">`).join('')}
         <label for="cd">Délai propre à ce circuit, en heures (vide = délai unique, 0 = aucun délai)</label><input id="cd" inputmode="numeric" placeholder="vide">
         <button class="btn plein" id="cok">Enregistrer le circuit</button></div>`);
+    const cleSD = 'agn_droits_sections_' + moi().login;
+    const lireSD = () => { try { return JSON.parse(localStorage.getItem(cleSD)) || []; } catch (er) { return []; } };
+    const ecrireSD = (o) => { try { localStorage.setItem(cleSD, JSON.stringify(o)); } catch (er) { /* tant pis : tout fermé */ } };
+    const ouvrirSD = (id) => { const o = lireSD(); if (o.indexOf(id) === -1) { o.push(id); ecrireSD(o); } };
+    (() => {
+      const v = $('#vue'), noms = { 'Droits (personnes, rôles et groupes)': ['droits', 'Droits', r.droits.filter((d) => d.login).length], Groupes: ['groupes', 'Groupes', r.groupes.length], 'Circuits de validation': ['circuits', 'Circuits de validation', Object.keys(circuits).length] };
+      const ouv = lireSD(); const groupes = []; let cur = null;
+      Array.from(v.children).forEach((el) => {
+        if (el.tagName === 'H3' && noms[el.textContent]) { cur = { m: noms[el.textContent], els: [] }; groupes.push(cur); el.remove(); }
+        else if (el.id === 'fd') { cur = { m: ['regle', 'Nouvelle règle', null], els: [el] }; groupes.push(cur); }
+        else if (cur) cur.els.push(el);
+      });
+      groupes.forEach((g) => {
+        const [id, nom, n] = g.m, o = ouv.indexOf(id) !== -1;
+        const bt = document.createElement('button'); bt.className = 'section-accueil'; bt.dataset.sd = id; bt.setAttribute('aria-expanded', String(o));
+        bt.innerHTML = `<span class="chev">${o ? '▾' : '▸'}</span><b>${esc(nom)}</b>${n === null ? '' : `<span class="doux">${n}</span>`}`;
+        const corps = document.createElement('div'); corps.id = 'sd-' + id; corps.hidden = !o;
+        g.els.forEach((x) => corps.appendChild(x)); v.appendChild(bt); v.appendChild(corps);
+        bt.addEventListener('click', () => {
+          const o2 = lireSD(), k = o2.indexOf(id), ferme = k !== -1;
+          if (ferme) o2.splice(k, 1); else o2.push(id); ecrireSD(o2);
+          corps.hidden = ferme; bt.setAttribute('aria-expanded', String(!ferme)); bt.querySelector('.chev').textContent = ferme ? '▸' : '▾';
+        });
+      });
+    })();
+    const montrerSD = (id) => { ouvrirSD(id); const c = $('#sd-' + id), bt = document.querySelector('[data-sd=' + id + ']'); if (c) c.hidden = false; if (bt) { bt.setAttribute('aria-expanded', 'true'); bt.querySelector('.chev').textContent = '▾'; } };
     surClic('[data-d]', (el) => {
-      const d = r.droits.find((x) => x.id === el.dataset.d); if (!d) return;
+      const d = r.droits.find((x) => x.id === el.dataset.d); if (!d) return; montrerSD('regle');
       $('#fdt').textContent = 'Modifier la règle'; $('#did').value = d.id; $('#dl').value = d.login; $('#dt').value = d.type; $('#dc').value = d.compte || 'TOUS'; $('#df').value = d.peut_faire; $('#dp').value = d.plafond;
       $('#dv').value = d.validation || 'AU_DELA'; $('#da').value = d.peut_autoriser || ''; $('#dpa').value = d.plafond_autorisation; $('#ddu').value = String(d.du || '').slice(0, 10);
       $('#dau').value = String(d.au || '').slice(0, 10); $('#dac').value = d.actif; $('#fd').scrollIntoView();
@@ -3073,7 +3335,7 @@ VUES.droits = () => {
     surClic('#dok', (b) => action(b, async () => {
       await apiOk('droit_enregistrer', { droit: { id: $('#did').value, login: $('#dl').value, type: $('#dt').value, compte: $('#dc').value, peut_faire: $('#df').value, plafond: $('#dp').value, validation: $('#dv').value,
         peut_autoriser: $('#da').value, plafond_autorisation: $('#dpa').value, du: $('#ddu').value, au: $('#dau').value, actif: $('#dac').value } });
-      toast('Règle enregistrée'); rafraichir();
+      toast('Règle enregistrée'); ouvrirSD('droits'); rafraichir();
     }));
     surClic('[data-ge]', (el) => { const g = r.groupes.find((x) => x.id === el.dataset.ge); if (!g) return; $('#fgt').textContent = 'Modifier le groupe'; $('#gid').value = g.id; $('#gn').value = g.nom; $('#gm').value = g.membres.join(', '); $('#gel').value = g.en_ligne ? 'OUI' : 'NON'; $('#gdl').value = g.en_ligne_delai === undefined ? 30 : g.en_ligne_delai; $('#fg').scrollIntoView(); });
     surClic('#gok', (b) => action(b, async () => { await apiOk('groupe_enregistrer', { id: $('#gid').value, nom: $('#gn').value, membres: $('#gm').value, en_ligne: $('#gel').value, en_ligne_delai: $('#gdl').value }); toast('Groupe enregistré'); rafraichir(); }));
@@ -3172,7 +3434,7 @@ VUES.interets = (p) => {
       ${v.nb ? `<button class="btn danger" data-ann="${esc(v.code)}">Annuler ce versement</button>` : ''}</div>`).join('') || '<p class="doux">Aucun.</p>';
     surClic('[data-ann]', (el) => action(el, async () => {
       const motif = prompt('Motif de l\'annulation (obligatoire) :'); if (!motif) return;
-      await apiOk('interets_annuler', { code: el.dataset.ann, motif }); toast('Versement annulé'); await synchroniser(true); hist();
+      await apiAnnuler('interets_annuler', { code: el.dataset.ann, motif }); toast('Versement annulé'); await synchroniser(true); hist();
     }));
   }).catch(() => {});
   hist();
@@ -3452,15 +3714,32 @@ VUES.prets = () => {
         ${x.prochaine ? `<div class="doux">Prochaine échéance : ${dateFr(x.prochaine.date)}, ${fmt(x.prochaine.a_payer)} ${SYMB}</div>` : ''}
         ${x.retard ? `<div class="alerte rouge">Retard : ${fmt(x.retard)} ${SYMB}${x.penalite_restante ? ' + pénalité ' + fmt(x.penalite_restante) + ' ' + SYMB + '' : ''} (${x.jours_retard} jour(s))</div>` : (x.penalite_restante ? `<div class="alerte rouge">Pénalité à payer : ${fmt(x.penalite_restante)} ${SYMB}</div>` : '')}` : ''}
       ${x.echeancier && (x.statut === 'ACCORDE' || x.statut === 'DEMANDE' || x.statut === 'ATTENTE_GROUPE') ? `<details><summary>Échéancier</summary>${ech(x)}</details>` : ''}
+      ${x.penalite_exoneree ? `<div class="doux">Pénalité exonérée : ${fmt(x.penalite_exoneree)} ${SYMB}</div>` : ''}
+      ${blocAnnuler('Argent remis et frais', x.ops)}
+      ${(x.remboursements || []).length ? `<details><summary>Remboursements (${x.remboursements.length})</summary>${x.remboursements.map((o) => `<div class="ligne"><span>${dateFr(o.date)}<div class="doux">${o.statut === 'ANNULEE' ? 'annulé le ' + dateFr(o.annule_le) : o.virement ? 'par virement : à annuler dans Virements' : esc(o.recu || '')}</div></span><b${o.statut === 'ANNULEE' ? ' style="text-decoration:line-through;opacity:.6"' : ''}>${fmt(o.montant)} ${SYMB}</b>${o.statut === 'VALIDE' && !o.virement ? `<button class="btn second" ${estRole('ADMIN') ? 'data-px' : 'data-pq'}="${esc(o.guid)}" data-m="${o.montant}"${o.demandee ? ' disabled' : ''}>${o.demandee ? 'Demande en attente' : estRole('ADMIN') ? 'Annuler' : 'Demander l\'annulation'}</button>` : ''}</div>`).join('')}</details>` : ''}
       <div class="liste-boutons">
       ${x.statut === 'DEMANDE' && agence && x.demande_par !== me ? `<button class="btn" data-pd="${x.id}|APPROUVER">Approuver</button><button class="btn danger" data-pd="${x.id}|REJETER">Rejeter</button>` : ''}
       ${x.statut === 'ATTENTE_GROUPE' && r.peut_groupe && x.demande_par !== me && x.agence_par !== me ? `<button class="btn" data-pd="${x.id}|APPROUVER">Approuver (groupe)</button><button class="btn danger" data-pd="${x.id}|REJETER">Rejeter</button>` : ''}
       ${x.statut === 'ACCORDE' && x.disponible > 0 && !x.fin_retrait && cfg.peut_retirer ? `<button class="btn" data-pr="${x.id}" data-d="${x.disponible}">Retirer</button>` : ''}
       ${x.statut === 'ACCORDE' && x.disponible > 0 && !x.fin_retrait && agence ? `<button class="btn second" data-pc="${x.id}">Clôturer le retrait</button>` : ''}
+      ${x.statut === 'ACCORDE' && x.penalite_restante > 0 && estRole('ADMIN') ? `<button class="btn second" data-pxo="${x.id}" data-m="${x.penalite_restante}">Exonérer la pénalité</button>` : ''}
       ${x.statut === 'ACCORDE' && cfg.peut_encaisser && (x.fin_retrait || x.disponible <= 0) ? `<button class="btn" data-pe="${x.id}" data-r="${x.reste_du}" data-p="${x.prochaine ? x.prochaine.a_payer : x.reste_du}">Encaisser une échéance</button>` : ''}</div></div>`;
     const att = (r.retraits_en_attente || []).map((o) => `<div class="carte"><div class="ligne"><b>${esc(o.client)}</b><span class="badge">Retrait à valider</span></div><div class="doux">${esc(o.pret_id)} · demandé par ${esc(o.par)}</div>
       <div class="ligne"><span>Montant</span><b>${fmt(o.montant)} ${SYMB}</b></div>${agence && o.par !== me ? `<div class="liste-boutons"><button class="btn" data-pw="${o.guid}|APPROUVER">Approuver</button><button class="btn danger" data-pw="${o.guid}|REJETER">Rejeter</button></div>` : ''}</div>`).join('');
-    afficher(att + (r.prets.length ? r.prets.map(carte).join('') : '<div class="carte"><p>Aucun prêt en cours.</p></div>'));
+    afficher(att + (r.prets.length ? r.prets.map(carte).join('') : '<div class="carte"><p>Aucun prêt en cours.</p></div>') + ((r.soldes || []).length ? '<h3>Prêts soldés</h3>' + r.soldes.map(carte).join('') : ''));
+    lierAnnuler();
+    surClic('[data-pxo]', (el) => action(el, async () => {
+      const motif = prompt(`Effacer la pénalité de ${fmt(el.dataset.m)} ${SYMB} ? C'est définitif.\nMotif (obligatoire) :`); if (!motif) return;
+      const v = await apiOk('pret_exonerer', { id: el.dataset.pxo, motif }); toast(`Pénalité exonérée : ${fmt(v.montant)} ${SYMB}`); rafraichir();
+    }));
+    surClic('[data-px]', (el) => action(el, async () => {
+      const motif = prompt(`Annuler ce remboursement de ${fmt(el.dataset.m)} ${SYMB} ? Le client le devra de nouveau.\nMotif (obligatoire) :`); if (!motif) return;
+      await apiAnnuler('annuler', { guid: uuid(), cible: el.dataset.px, motif }); await synchroniser(true); toast('Remboursement annulé'); rafraichir();
+    }));
+    surClic('[data-pq]', (el) => action(el, async () => {
+      const motif = prompt(`Demander l'annulation de ce remboursement de ${fmt(el.dataset.m)} ${SYMB} ? L'administrateur décidera.\nMotif (obligatoire) :`); if (!motif) return;
+      await apiOk('annulation_demander', { guid: uuid(), cible: el.dataset.pq, motif }); toast('Demande envoyée à l\'administrateur', 5000); rafraichir();
+    }));
     surClic('[data-pd]', (el) => action(el, async () => {
       const [id, dec] = el.dataset.pd.split('|'); let motif = '';
       if (dec === 'REJETER') { motif = prompt('Motif du rejet (obligatoire) :'); if (!motif) return; }
@@ -3585,7 +3864,7 @@ VUES.virements = () => {
       <div class="doux">${TD[v.type_dette] || v.type_dette} · ${fmt(v.montant)} ${SYMB}${v.frais ? ' · frais ' + fmt(v.frais) + ' ' + SYMB + '' : ''} · par ${esc(v.demande_par)}${v.motif ? ' · ' + esc(v.motif) : ''}</div>
       <div class="liste-boutons">${v.statut === 'DEMANDE' && r.peut_decider ? `<button class="btn" data-va="${v.id}">Valider</button><button class="btn danger" data-vr="${v.id}">Rejeter</button>` : ''}
       ${v.statut === 'DEMANDE' && v.demande_par === moi().login ? `<button class="btn second" data-vt="${v.id}">Retirer ma demande</button>` : ''}
-      ${v.statut === 'EXECUTE' && r.est_admin && v.type_dette !== 'PRET' ? `<button class="btn danger" data-vn="${v.id}">Annuler le virement</button>` : ''}</div></div>`;
+      ${v.statut === 'EXECUTE' && r.est_admin ? `<button class="btn danger" data-vn="${v.id}">Annuler le virement</button>` : ''}</div></div>`;
     const form = r.peut_demander ? `<div class="carte"><b>Nouveau virement</b>
       <label for="bq">Client qui paie</label><input id="bq" placeholder="Rechercher un nom"><select id="bp"></select>
       <label for="aq">Client dont on règle la dette</label><input id="aq" placeholder="Rechercher un nom"><select id="ap"></select>
@@ -3596,7 +3875,7 @@ VUES.virements = () => {
     surClic('[data-va]', (el) => action(el, async () => { if (!confirm('Valider et exécuter ce virement ?')) return; await apiOk('virement_decider', { id: el.dataset.va, decision: 'APPROUVER' }); await synchroniser(true); toast('Virement exécuté'); rec(); }));
     surClic('[data-vr]', (el) => action(el, async () => { const m = prompt('Motif du rejet (obligatoire) :'); if (!m) return; await apiOk('virement_decider', { id: el.dataset.vr, decision: 'REJETER', motif: m }); rec(); }));
     surClic('[data-vt]', (el) => action(el, async () => { await apiOk('virement_decider', { id: el.dataset.vt, decision: 'RETIRER' }); rec(); }));
-    surClic('[data-vn]', (el) => action(el, async () => { const m = prompt('Motif de l\'annulation (obligatoire) :'); if (!m) return; await apiOk('virement_annuler', { id: el.dataset.vn, motif: m }); await synchroniser(true); toast('Virement annulé'); rec(); }));
+    surClic('[data-vn]', (el) => action(el, async () => { const m = prompt('Motif de l\'annulation (obligatoire) :'); if (!m) return; await apiAnnuler('virement_annuler', { id: el.dataset.vn, motif: m }); await synchroniser(true); toast('Virement annulé'); rec(); }));
     if (!r.peut_demander) return;
     const cls = D().clients || [];
     const remplir = (sel, q) => { const t = q.trim().toLowerCase(); const l = cls.filter((c) => !t || (c.nom + ' ' + (c.prenom || '')).toLowerCase().includes(t)).slice(0, 30);
@@ -3650,21 +3929,66 @@ VUES.demandes_ann = () => {
     if (!actif()) return;
     afficher(r.liste.length ? r.liste.map((x) => `<div class="carte"><div class="ligne"><b>${esc(x.client)}</b><span class="badge">${esc(LIB[x.statut] || x.statut)}</span></div>
       <div class="doux">${esc(TYPE_LIBELLE[x.type_op] || x.type_op)} · ${fmt(x.montant)} ${SYMB} · demandée par ${esc(x.demande_par)} le ${dateFr(x.demande_le)}</div>
-      <div>Motif : ${esc(x.motif)}</div>
+      <div>Motif : ${esc(x.motif)}</div>${friseHtml(x.frise)}
       ${x.limite ? `<div class="doux">Réponse attendue avant le ${dateFr(x.limite.slice(0, 10))} à ${esc(x.limite.slice(11, 16))} (sinon la demande expire)</div>` : ''}
       ${x.decide_par ? `<div class="doux">Décision de ${esc(x.decide_par)}${x.motif_decision ? ' : ' + esc(x.motif_decision) : ''}</div>` : (x.statut === 'EXPIREE' && x.motif_decision ? `<div class="alerte rouge">${esc(x.motif_decision)}</div>` : '')}
-      ${x.peut_decider ? `<div class="liste-boutons"><button class="btn" data-ad="${x.id}|VALIDER">Valider l'annulation</button><button class="btn danger" data-ad="${x.id}|REJETER">Rejeter</button></div>` : ''}</div>`).join('')
+      ${x.peut_decider ? `<div class="liste-boutons"><button class="btn" data-ad="${x.id}|VALIDER">Valider l'annulation</button><button class="btn danger" data-ad="${x.id}|REJETER">Rejeter</button></div>` : (x.statut === 'DEMANDE' && x.admin_seul && !estRole('ADMIN') ? '<div class="doux">Seul l\'administrateur peut valider cette annulation.</div>' : '')}</div>`).join('')
       : '<p class="doux">Aucune demande d\'annulation.</p>');
     surClic('[data-ad]', (el) => action(el, async () => {
       const [id, decision] = el.dataset.ad.split('|');
       let motif = '';
       if (decision === 'REJETER') { motif = prompt('Motif du rejet (obligatoire) :'); if (!motif) return; }
-      await apiOk('annulation_decider', { guid: uuid(), id, decision, motif });
+      await apiAnnuler('annulation_decider', { guid: uuid(), id, decision, motif });
       toast(decision === 'VALIDER' ? 'Opération annulée' : 'Demande rejetée'); await synchroniser(true); rafraichir();
     }));
   }).catch((e) => { if (actif()) afficher(`<div class="alerte rouge">${esc(e.message)}</div>`); });
 };
 
+/* ---------- v5.78 : frise du niveau d'une demande ---------- */
+function friseHtml(frise) {
+  if (!frise || !frise.length) return '';
+  const ICONE = { FAIT: '✔', EN_COURS: '●', A_VENIR: '○', STOP: '✖' };
+  return '<ul class="frise">' + frise.map((e) => {
+    let d = '';
+    if (e.etat === 'EN_COURS') {
+      const a = e.attendus || [];
+      const dej = (e.deja || []).length ? `Déjà validé par ${esc(e.deja.join(', '))} · ` : '';
+      d = (e.progres ? `${esc(e.progres)} validation(s) · ` : '') + dej + (a.length ? `En attente de ${esc(a.slice(0, 3).join(', '))}${a.length > 3 ? ` <details class="frise-plus"><summary>et ${a.length - 3} autre(s)</summary>${esc(a.slice(3).join(', '))}</details>` : ''}` : 'En attente d\'une personne habilitée');
+      if (e.limite) d += ` · avant le ${dateFr(e.limite.slice(0, 10))} à ${esc(e.limite.slice(11, 16))}`;
+    } else if (e.etat !== 'A_VENIR') {
+      d = e.inconnu ? 'non enregistré' : `${e.par ? 'par ' + esc(e.par) : ''}${e.le ? ' le ' + dateFr(e.le) : (e.sans_date ? ' · date non enregistrée' : '')}`;
+      if (e.motif && e.etat === 'STOP') d += `${d ? ' · ' : ''}${esc(e.motif)}`;
+    }
+    return `<li class="frise-${e.etat.toLowerCase().replace('_', '-')}"><span class="frise-i">${ICONE[e.etat]}</span><span><b>${esc(e.libelle)}</b>${d ? `<br><span class="doux">${d}</span>` : ''}</span></li>`;
+  }).join('') + '</ul>';
+}
+const cleFiltreDemandes = (login) => 'agn_filtre_demandes_' + login;
+VUES.mes_demandes = () => {
+  const actif = ecranActif();
+  titre('Mes demandes');
+  let f = {}; try { f = JSON.parse(localStorage.getItem(cleFiltreDemandes(S.session.utilisateur.login)) || '{}'); } catch (e) { f = {}; }
+  const charger = () => {
+    $('#md-res').innerHTML = '<div class="carte"><div class="doux">Chargement…</div></div>';
+    apiOk('mes_demandes', f).then((r) => {
+      if (!actif()) return;
+      const carte = (x) => `<div class="carte"><div class="ligne"><b>${esc(x.client)}</b><span class="badge">${esc(x.statut_libelle || LIB_DEMANDE_ST[x.statut] || x.statut)}</span></div>
+        <div class="doux">${esc(x.mode_libelle)} · ${fmt(x.montant)} ${SYMB} · demandée par ${esc(x.demande_par)} le ${dateFr(x.demande_le)}</div>${friseHtml(x.frise)}</div>`;
+      $('#md-res').innerHTML = (r.ag_indispo ? `<div class="alerte">${esc(r.ag_indispo)}</div>` : '') + (r.liste.length ? r.liste.map(carte).join('') : '<div class="carte"><p>Aucune demande pour ce filtre.</p></div>') + (r.jours ? `<p class="doux">Les demandes terminées restent visibles ${r.jours} jours.</p>` : '');
+    }).catch((e) => { if (actif()) $('#md-res').innerHTML = `<div class="alerte rouge">${esc(e.message)}</div>`; });
+  };
+  const chef = estRole('ADMIN', 'CHEF');
+  afficher(`<div class="carte"><div class="grille">
+    <div><label for="md-s">Statut</label><select id="md-s"><option value="">Tous</option><option value="EN_COURS">En cours</option><option value="TERMINEES">Terminées</option><option value="PAYE">Payées ou validées</option><option value="REJETE">Rejetées</option><option value="EXPIRE">Expirées</option><option value="ANNULE">Annulées</option></select></div>
+    <div><label for="md-t">Type</label><select id="md-t"><option value="">Tous</option><option value="AVANCE">Avance</option><option value="RETRAIT_ANTICIPE">Retrait anticipé</option><option value="DEBOURSEMENT">Déboursement</option><option value="ANNULATION">Annulation</option><option value="DEPENSE">Dépense</option><option value="RETRAIT_EPARGNE">Retrait d'épargne</option><option value="OUVERTURE_CARTE">Ouverture de carte</option><option value="DEMANDE_CLIENT">Demande du client</option><option value="PAIEMENT_CLIENT">Paiement du client</option><option value="TRANSFERT_CAISSE">Transfert de caisse</option><option value="TRANSFERT_AGENCE">Transfert entre agences</option><option value="CREDIT">Crédit</option><option value="PRET">Prêt</option><option value="VIREMENT">Virement entre clients</option><option value="ARRETE">Arrêté de caisse</option><option value="REGULARISATION">Régularisation</option><option value="RENOUVELLEMENT">Renouvellement de carte</option></select></div>
+    ${chef ? '<div><label for="md-p">Personne</label><select id="md-p"><option value="">Toutes</option></select></div>' : ''}
+    <div><label for="md-d">Du</label><input id="md-d" type="date"></div><div><label for="md-a">Au</label><input id="md-a" type="date"></div></div></div><div id="md-res"></div>`);
+  const lire = () => { f = { statut: $('#md-s').value, type: $('#md-t').value, personne: chef ? $('#md-p').value : '', du: $('#md-d').value, au: $('#md-a').value }; try { localStorage.setItem(cleFiltreDemandes(S.session.utilisateur.login), JSON.stringify(f)); } catch (e) { /* tant pis */ } };
+  const poser = () => { $('#md-s').value = f.statut || ''; $('#md-t').value = f.type || ''; if (chef && $('#md-p')) $('#md-p').value = f.personne || ''; $('#md-d').value = f.du || ''; $('#md-a').value = f.au || ''; };
+  poser();
+  if (chef) apiOk('mes_demandes', { statut: 'ZZ' }).then((r) => { if (!actif()) return; $('#md-p').innerHTML = '<option value="">Toutes</option>' + r.personnes.map((x) => `<option value="${esc(x.login)}">${esc(x.nom)}</option>`).join(''); $('#md-p').value = f.personne || ''; }).catch(() => {});
+  ['#md-s', '#md-t', '#md-p', '#md-d', '#md-a'].forEach((id) => { const el = $(id); if (el) el.addEventListener('change', () => { lire(); charger(); }); });
+  charger();
+};
 VUES.demandes_deb = () => {
   const actif = ecranActif();
   titre('Demandes de déboursement');
@@ -3672,7 +3996,7 @@ VUES.demandes_deb = () => {
   apiOk('demande_deb_liste').then((r) => {
     if (!actif()) return;
     const carte = (x) => `<div class="carte"><div class="ligne"><b>${esc(x.client)}</b><span class="badge">${esc(LIB_DEMANDE_ST[x.statut] || x.statut)}</span></div>
-      <div class="doux">${esc(x.mode_libelle)} · ${esc(x.produit)} · demandée par ${esc(x.demande_par)} le ${dateFr(x.demande_le)}</div>
+      ${x.groupe ? `<div><span class="badge">Retrait groupé ${esc(x.groupe.slice(0, 6).toUpperCase())}</span> <span class="doux">${esc(x.carte_id)}</span></div>` : ''}<div class="doux">${esc(x.mode_libelle)} · ${esc(x.produit)} · demandée par ${esc(x.demande_par)} le ${dateFr(x.demande_le)}</div>${friseHtml(x.frise)}
       ${x.mode === 'AVANCE' ? `<div class="ligne"><span>Avance demandée</span><b>${fmt(x.montant)} ${SYMB}</b></div><div class="ligne"><span>Frais de service · net au client</span><span>${fmt(x.frais_estimes)} ${SYMB} · ${fmt(x.net_estime)} ${SYMB}</span></div>` : ''}
       ${x.flux1_par ? `<div class="doux">Flux 1 validé par ${esc(x.flux1_par)}${x.flux2_par ? ' · décaissement validé par ' + esc(x.flux2_par) : ''}${x.paye_par ? ' · payé par ' + esc(x.paye_par) : ''}</div>` : ''}
       ${x.limite && (x.statut === 'DEMANDE' || x.statut === 'DECAISSEMENT') ? `<div class="doux">Réponse attendue avant le ${dateFr(x.limite.slice(0, 10))} à ${esc(x.limite.slice(11, 16))} (sinon rejet automatique)</div>` : ''}
@@ -3713,6 +4037,123 @@ VUES.kyc = () => {
   }).catch((e) => afficher(`<div class="alerte rouge">${esc(e.message)}</div>`));
 };
 
+const LIB_VUE_REL = { CONSOLIDE: 'consolidé', DETAILLE: 'consolidé détaillé', TONTINE: 'tontine', EPARGNE: 'épargne', ADOGBE: 'adogbè' };
+const releveHtml = (r) => {
+    const qr = r.qr ? (qrSvg(r.qr, 3, null) || `<div class="doux">${MENTION_QR}</div>`) : '';
+    const det = r.vue === 'DETAILLE', cpt = (l) => ({ EPARGNE: 'Épargne', ADOGBE: 'Adogbè' })[l.compte] || 'Tontine';
+    const corps = `<div class="rel-imp"><h2 style="text-align:center;font-size:15px">${esc(r.agence.nom)} — Relevé de compte${r.vue && r.vue !== 'CONSOLIDE' ? ' ' + LIB_VUE_REL[r.vue] : ''}</h2>
+      <div>Client : <b>${esc(r.client.nom)}</b>${r.client.telephone ? ' · ' + esc(r.client.telephone) : ''}<br>Étendue : <b>${esc(r.etendue_libelle || 'Tous les contrats')}</b> · Version : <b>${esc(LIB_VUE_REL[r.vue] || 'consolidé')}</b><br>Période : du ${dateFr(r.du)} au ${dateFr(r.au)} · émis le ${dateFr(r.emis_le)}</div>
+      <table class="rel-t" border="1" cellpadding="3"><tr><th>Date</th><th>Carte</th><th>Opération</th>${det ? '<th class="r-recu">Compte</th>' : ''}<th class="r-recu">Reçu</th><th>Débit</th><th>Crédit</th><th>Solde</th></tr>
+      <tr><td colspan="3"><b>Solde au ${dateFr(r.du)}</b></td>${det ? '<td class="r-recu"></td>' : ''}<td class="r-recu"></td><td></td><td></td><td class="r-n"><b>${fmt(r.solde_depart)}</b></td></tr>
+      ${r.lignes.map((l) => `<tr><td>${dateFr(l.date)}</td><td>${esc(l.carte || '—')}</td><td>${esc(l.libelle).replace(/éch\. /g, 'éch.\u00a0')}<div class="r-sous">${esc([det ? cpt(l) : '', l.recu].filter(Boolean).join(' · '))}</div></td>${det ? `<td class="r-recu">${cpt(l)}</td>` : ''}<td class="r-recu">${esc(l.recu)}</td><td class="r-n">${l.sortie ? fmt(l.sortie) : ''}</td><td class="r-n">${l.entree ? fmt(l.entree) : ''}</td><td class="r-n">${fmt(l.solde)}</td></tr>`).join('')}
+      <tr><td colspan="3"><b>Total</b></td>${det ? '<td class="r-recu"></td>' : ''}<td class="r-recu"></td><td class="r-n"><b>${fmt(r.sorties)}</b></td><td class="r-n"><b>${fmt(r.entrees)}</b></td><td class="r-n"><b>${fmt(r.solde_final)}</b></td></tr></table>
+      ${r.etendue && r.etendue !== 'T' ? '<div class="doux" style="font-size:11px">Les opérations sans carte (par exemple un retrait d\'épargne libre) n\'apparaissent que dans « Tous les contrats ».</div>' : ''}
+      <div>Solde final : <b>${fmt(r.solde_final)} ${SYMB}${r.solde_final < 0 ? ' — débiteur : le client doit cette somme' : ''}</b> · ${r.nb} ligne(s)</div>
+      <div>Total des frais de la période : <b>${fmt(r.frais)} ${SYMB}</b> (frais, commissions et pénalités)</div>
+      <div class="doux" style="font-size:11px">Crédit : l'argent versé par le client. Débit : les retraits et les frais.${r.lignes.some((l) => /^Vers\./.test(l.libelle)) ? ' Vers. = versement, éch. = échéance.' : ''}</div>
+      ${r.code ? `<div style="display:flex;gap:10px;align-items:center;margin-top:8px">${qr}<div>Code de contrôle : <b>${esc(r.code)}</b><br><span class="doux" style="font-size:10px">${esc(r.qr)}</span></div></div>` : ''}
+      ${r.mention ? `<p style="font-size:11px">${esc(r.mention)}</p>` : ''}</div>`;
+  return corps;
+};
+
+const LIB_COMPTE = { TONTINE: 'Tontine', EPARGNE: 'Épargne', ADOGBE: 'Adogbè' };
+/* v5.97 : retrait groupé de plusieurs cartes terminées d'un même produit */
+function recuGroupeHtml(c, res) {
+  const lignes = res.cartes.map((x) => x.operation).map((o) => `<tr><td>${esc(o.carte_id)}</td><td>${esc(o.recu)}</td><td align="right">${fmt(o.montant)} ${SYMB}${o.statut === 'A_CONFIRMER' ? '<br>à confirmer' : ''}</td></tr>`).join('');
+  return `<h2>Reçu groupé de retrait</h2><p><b>${esc((D().agence || {}).nom || '')}</b><br>${esc(`${c.nom} ${c.prenom || ''}`.trim())} (${esc(c.id)})<br>${dateFr(dateHeureLocale().slice(0, 10))} · ${esc(moi().login)}</p>
+    <table style="width:100%;border-collapse:collapse" border="1" cellpadding="6"><tr><th>Carte</th><th>Reçu</th><th>Net</th></tr>${lignes}
+    <tr><td colspan="2"><b>Total payé</b></td><td align="right"><b>${fmt(res.total_paye)} ${SYMB}</b></td></tr>
+    ${res.total_a_confirmer ? `<tr><td colspan="2">En attente du double contrôle, non payé</td><td align="right">${fmt(res.total_a_confirmer)} ${SYMB}</td></tr>` : ''}</table>`;
+}
+VUES.retrait_groupe = (p) => {
+  const actif = ecranActif(), c = client(p.client), g = uuid();   // un seul identifiant par écran : un nouvel essai après coupure ne paie pas deux fois
+  titre('Retirer plusieurs cartes');
+  afficher('<div class="carte"><div class="doux">Chargement…</div></div>');
+  apiOk('retrait_groupe_liste', { client_id: c.id }).then((r) => {
+    if (!actif()) return;
+    const nom = `<b>${esc(c.nom)} ${esc(c.prenom || '')}</b>`;
+    if (r.cartes.length < 2) return afficher(`<div class="carte">${nom}<p>Il faut au moins deux cartes terminées pour un retrait groupé.</p></div>`);
+    const cases = () => [...document.querySelectorAll('[data-rk]')];
+    const choix = () => r.cartes.filter((x) => cases().some((e) => e.checked && e.dataset.rk === x.carte_id));
+    const total = (k) => choix().reduce((t, x) => t + x[k], 0);
+    const photo = () => !r.flux && (choix().some((x) => justifRequis(x.brut)) || (r.validation === 'TOTAL' && justifRequis(total('brut'))));
+    afficher(`<div class="carte">${nom}
+      ${r.flux ? '<div class="alerte">Circuit de demandes actif : une demande par carte sera créée, à valider puis à payer comme d\'habitude.</div>' : ''}
+      ${r.cartes.map((x) => `<label class="ligne"><span><input type="checkbox" style="width:auto" data-rk="${esc(x.carte_id)}" data-pr="${esc(x.produit)}"> ${esc(x.carte_id)} · ${esc(x.libelle)} · fin ${dateFr(x.fin)}</span><b style="white-space:nowrap">${fmt(x.net)} ${SYMB}</b></label>`).join('')}
+      <div class="ligne"><b>Total</b><b id="rgt">0 ${SYMB}</b></div>
+      <div class="doux">Montants avant une éventuelle dette d'épargne ou un crédit. L'épargne reste sur le compte du client.</div>
+      ${cfgPhotos().actif && !r.flux ? champPhoto('justif', 'Photo du justificatif (signature, pièce…)', false) : ''}
+      <button class="btn plein" id="rgok">${r.flux ? 'Créer les demandes' : 'Débourser les cartes cochées'}</button></div>`);
+    PH.tmp = {}; brancherPhotos();
+    cases().forEach((e) => e.addEventListener('change', () => {
+      const pr = (choix()[0] || {}).produit;
+      cases().forEach((x) => { x.disabled = !!pr && x.dataset.pr !== pr; });
+      $('#rgt').textContent = fmt(total('net')) + ' ' + SYMB;
+    }));
+    surClic('#rgok', (b) => action(b, async () => {
+      const l = choix();
+      if (l.length < 2) throw new Error('Cochez au moins deux cartes');
+      if (photo() && !PH.tmp.justif) throw new Error('La photo du justificatif est obligatoire pour ce montant');
+      if (!confirm(`${r.flux ? 'Créer une demande pour' : 'Débourser'} ${l.length} cartes, total ${fmt(total('net'))} ${SYMB} ?`)) return;
+      const res = await apiOk('retrait_groupe', { guid: g, cartes: l.map((x) => x.carte_id) });
+      if (res.mode === 'DEMANDES') { toast(`${res.nb} demandes créées`, 5000); aller('demandes_deb', {}, true); return; }
+      const ph = PH.tmp.justif;
+      for (const { operation: o } of res.cartes) {
+        const x = l.find((y) => y.carte_id === o.carte_id);
+        S.recus[o.guid] = { guid: o.guid, recu: o.recu, type: 'DEBOURSEMENT', date: dateHeureLocale(), statut: o.statut, montant: Number(o.montant), login: moi().login, code_collecteur: moi().code_collecteur,
+          client: `${c.nom} ${c.prenom || ''}`, client_tel: c.telephone, carte_id: o.carte_id, libelle: 'Retrait groupé - ' + x.libelle, extra: [] };
+        if (ph) await mettreEnFilePhoto('JUSTIFICATIF', o.guid, ph);
+      }
+      PH.tmp = {}; await sauver('recus'); if (ph) await envoyerPhotos();
+      const corps = recuGroupeHtml(c, res);
+      await synchroniser(true);
+      afficher(`<div class="carte">${corps}<button class="btn plein" id="rgpdf">Imprimer / PDF</button></div><div class="carte"><b>Reçu de chaque carte</b><div class="liste-boutons">${res.cartes.map((x) => `<button class="btn second" data-rc="${esc(x.operation.guid)}">${esc(x.operation.carte_id)}</button>`).join('')}</div></div>`);
+      surClic('[data-rc]', (el) => aller('recu', { guid: el.dataset.rc }));
+      surClic('#rgpdf', () => {
+        const z = $('#impression'); z.className = 'f-a4'; z.innerHTML = corps;
+        let st = $('#style-page'); if (!st) { st = document.createElement('style'); st.id = 'style-page'; document.head.appendChild(st); }
+        st.textContent = '@page { size: A4 portrait; margin: 12mm; }';
+        setTimeout(() => window.print(), 80);
+      });
+    }));
+  }).catch((e) => afficher(`<div class="alerte rouge">${esc(e.message)}</div>`));
+};
+
+VUES.comptes_client = (p) => {
+  const actif = ecranActif(), c = client(p.client);
+  titre('Comptes du client');
+  const auj = new Date().toISOString().slice(0, 10);
+  afficher(`<div class="carte"><b>${esc(c.nom)} ${esc(c.prenom || '')}</b><label>Du (facultatif : tout l'historique)</label><input id="cdu" type="date" value="${p.du || ''}"><label>Au</label><input id="cdt" type="date" value="${p.au || p.date || auj}"><button class="btn plein" id="cgo">Afficher</button></div><div id="cres"></div>`);
+  const aller_rel = (o) => aller('releve_certifie', Object.assign({ client: c.id, au: $('#cdt').value, du: $('#cdu').value || String(c.cree_le || '2000-01-01').slice(0, 10) }, o));
+  const charger = async () => {
+    const r = await apiOk('comptes_client', { client_id: c.id, du: $('#cdu').value || undefined, au: $('#cdt').value });
+    if (!actif()) return;
+    const lib = (k) => LIB_COMPTE[k] || k, n = (v) => fmt(v);
+    const periode = r.du ? `du ${dateFr(r.du)} au ${dateFr(r.au)}` : `jusqu'au ${dateFr(r.au)}`;
+    const t = r.total_ligne;
+    let h = `<div class="carte"><h3>Situation ${periode}</h3><table style="width:100%;border-collapse:collapse;font-size:12px" border="1" cellpadding="4"><tr><th></th><th>Début</th><th>Débits</th><th>Crédits</th><th>Fin</th></tr>`;
+    if (r.detail_visible) h += r.comptes.map((x) => `<tr><td><button class="btn second" data-cpt="${esc(x.compte)}">${esc(lib(x.compte))}</button></td><td align="right">${n(x.debut)}</td><td align="right">${n(x.sorties)}</td><td align="right">${n(x.entrees)}</td><td align="right"><b>${n(x.fin)}</b></td></tr>`).join('');
+    h += `<tr><td><b>Total</b></td><td align="right">${n(t.debut)}</td><td align="right">${n(t.sorties)}</td><td align="right">${n(t.entrees)}</td><td align="right"><b>${n(t.fin)} ${SYMB}</b></td></tr></table><div class="doux">Total = consolidé du relevé. Un clic sur un compte ouvre son relevé avec la même période.</div></div>`;
+    if (r.detail_visible) {
+      const rows = [];
+      r.cartes.forEach((k) => k.lignes.forEach((l, i) => { if (l.debut || l.entrees || l.sorties || l.fin) rows.push(`<tr><td><button class="btn second" data-kt="${esc(k.carte)}">${esc(k.carte)}</button><br><span class="doux" style="font-size:10px">${esc(k.contrat_id || '')} · ${esc(k.carnet_id || '')}</span></td><td>${esc(lib(r.comptes_liste[i]))}</td><td align="right">${n(l.debut)}</td><td align="right">${n(l.sorties)}</td><td align="right">${n(l.entrees)}</td><td align="right"><b>${n(l.fin)}</b></td></tr>`); }));
+      r.sans_carte_lignes.forEach((l, i) => { if (l.debut || l.entrees || l.sorties || l.fin) rows.push(`<tr><td>Sans carte</td><td>${esc(lib(r.comptes_liste[i]))}</td><td align="right">${n(l.debut)}</td><td align="right">${n(l.sorties)}</td><td align="right">${n(l.entrees)}</td><td align="right"><b>${n(l.fin)}</b></td></tr>`); });
+      h += `<div class="carte"><details><summary><b>Détail par carte</b></summary><table style="width:100%;border-collapse:collapse;font-size:11px" border="1" cellpadding="3"><tr><th>Carte</th><th>Compte</th><th>Début</th><th>Débits</th><th>Crédits</th><th>Fin</th></tr>${rows.join('') || '<tr><td colspan="6">Aucune opération sur la période.</td></tr>'}</table></details></div>`;
+    }
+    const d = r.dettes;
+    h += `<div class="carte"><h3>Dettes et frais (état du jour)</h3>
+      <div class="ligne"><span>Frais exigibles non payés</span><b>${n(d.frais_exigibles)} ${SYMB}</b></div>
+      <div class="ligne"><span>Dette sur la tontine</span><b>${n(d.tontine)} ${SYMB}</b></div>
+      <div class="ligne"><span>Dette sur l'épargne</span><b>${n(d.epargne)} ${SYMB}</b></div>
+      <div class="doux">Ces trois lignes sont l'état au ${dateFr(d.au_jour)}, quelle que soit la période choisie.</div></div>`;
+    $('#cres').innerHTML = h;
+    surClic('[data-cpt]', (el) => aller_rel({ vue: el.dataset.cpt }));
+    surClic('[data-kt]', (el) => aller_rel({ carte: el.dataset.kt }));
+  };
+  surClic('#cgo', (b) => action(b, charger));
+  charger().catch((e) => { $('#cres').innerHTML = `<div class="carte">${esc(e.message)}</div>`; });
+};
+
 VUES.releve_certifie = (p) => {
   const c = client(p.client);
   titre('Relevé certifié');
@@ -3720,19 +4161,54 @@ VUES.releve_certifie = (p) => {
   const auj = new Date().toISOString().slice(0, 10), deb = new Date(Date.now() - rl.jours * 86400000).toISOString().slice(0, 10);
   afficher(`<div class="carte"><b>${esc(c.nom)} ${esc(c.prenom || '')}</b>
     <label>Du</label><input id="rdu" type="date" value="${p.du || deb}"><label>Au</label><input id="rau" type="date" value="${p.au || auj}">
-    <button class="btn plein" id="rgo">Établir le relevé</button></div><div id="rres"></div>`);
+    ${(D().agence || {}).releve_detaille ? `<label>Version du relevé</label><select id="rvue">${[['CONSOLIDE', 'Consolidé'], ['DETAILLE', 'Consolidé détaillé (avec le compte)'], ['TONTINE', 'Tontine'], ['EPARGNE', 'Épargne'], ...((D().agence || {}).releve_adogbe ? [['ADOGBE', 'Adogbè']] : [])].map(([v, l]) => `<option value="${v}"${p.vue === v ? ' selected' : ''}>${l}</option>`).join('')}</select>` : ''}
+    <label>Contrat</label><select id="rct"><option value="">Tous les contrats</option>${[...new Set(cartesDuClient(c.id).map((k) => k.contrat_id).filter(Boolean))].map((x) => `<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select>
+    <label>Carnet</label><select id="rcn"><option value="">Tous les carnets</option>${[...new Set(cartesDuClient(c.id).map((k) => k.carnet_id).filter(Boolean))].map((x) => `<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select>
+    <label>Carte</label><select id="rka"><option value="">Toutes les cartes</option></select>
+    <button class="btn plein" id="rgo">Établir le relevé</button> <button class="btn second" id="rall">Toutes les versions (PDF)</button></div><div id="rres"></div>`);
+  const etendue = () => ({ contrat_id: $('#rct').value || undefined, carnet_id: $('#rcn').value || undefined, carte_id: $('#rka').value || undefined });
+  const cartesChoix = () => { const ct = $('#rct').value, cn = $('#rcn').value; return cartesDuClient(c.id).filter((k) => (!ct || k.contrat_id === ct) && (!cn || k.carnet_id === cn)); };
+  const majCartes = () => { $('#rka').innerHTML = '<option value="">Toutes les cartes</option>' + cartesChoix().map((k) => `<option value="${esc(k.id)}">${esc(k.id)}</option>`).join(''); };
+  // carte ou carnet choisi : la période se préremplit (début de la 1re carte, fin de la dernière ou aujourd'hui si elle est ouverte), modifiable
+  const periode = () => {
+    const ka = $('#rka').value, cn = $('#rcn').value; if (!ka && !cn) return;
+    const l = ka ? cartesDuClient(c.id).filter((k) => k.id === ka) : cartesDuClient(c.id).filter((k) => k.carnet_id === cn);
+    if (!l.length) return;
+    const d = l.map((k) => String(k.date_debut || '').slice(0, 10)).filter(Boolean).sort(), f = l.some((k) => k.statut === 'ACTIVE') ? auj : l.map((k) => String(k.date_fin || '').slice(0, 10)).filter(Boolean).sort().pop();
+    if (d[0]) $('#rdu').value = d[0]; if (f) $('#rau').value = f > auj ? auj : f;
+  };
+  $('#rct').onchange = () => { majCartes(); };
+  $('#rcn').onchange = () => { majCartes(); periode(); };
+  $('#rka').onchange = periode;
+  if (p.contrat || p.carnet || p.carte) {
+    if (p.contrat) { $('#rct').value = p.contrat; majCartes(); }
+    if (p.carnet) { $('#rcn').value = p.carnet; majCartes(); }
+    if (p.carte) { $('#rka').value = p.carte; }
+    periode();
+  }
+  if (p.du) $('#rdu').value = p.du;
+  if (p.au) $('#rau').value = p.au;
+  if (p.vue && $('#rvue')) $('#rvue').value = p.vue;
+  const imprimer = (corps) => {
+    const z = $('#impression'); z.className = 'f-a4'; z.innerHTML = corps;
+    let st = $('#style-page'); if (!st) { st = document.createElement('style'); st.id = 'style-page'; document.head.appendChild(st); }
+    st.textContent = '@page { size: A4 portrait; margin: 12mm; }';
+    setTimeout(() => window.print(), 80);
+  };
+  surClic('#rall', (b) => action(b, async () => {
+    const r = await apiOk('releve_complet', Object.assign({ client_id: c.id, du: $('#rdu').value, au: $('#rau').value }, etendue()));
+    const synth = `<div class="rel-imp"><h2 style="text-align:center;font-size:15px">${esc(r.agence.nom)} — Relevé de compte, toutes les versions</h2>
+      <div>Client : <b>${esc(r.client.nom)}</b> · ${esc(r.etendue_libelle)}<br>Période : du ${dateFr(r.du)} au ${dateFr(r.au)} · émis le ${dateFr(r.emis_le)}</div>
+      <table style="width:100%;border-collapse:collapse;margin:8px 0" border="1" cellpadding="3"><tr><th>Version</th><th>Opérations</th><th>Solde final</th><th>Code</th></tr>
+      ${r.versions.map((v) => `<tr><td>${esc(LIB_VUE_REL[v.vue])}</td><td align="right">${v.nb}</td><td align="right"><b>${fmt(v.solde_final)} ${SYMB}</b></td><td>${esc(v.code || '')}</td></tr>`).join('')}</table>
+      <div class="doux">Tontine + épargne (+ adogbè s'il est séparé) = consolidé.</div></div>`;
+    const corps = synth + r.versions.map((v) => `<div style="page-break-before:always">${releveHtml(v)}</div>`).join('');
+    $('#rres').innerHTML = `<div class="carte">${synth}<div class="doux">${r.versions.length} version(s) dans le PDF.</div><button class="btn plein" id="rpdf2">Imprimer / PDF</button></div>`;
+    surClic('#rpdf2', () => imprimer(corps));
+  }));
   surClic('#rgo', (b) => action(b, async () => {
-    const r = await apiOk('releve', { client_id: c.id, du: $('#rdu').value, au: $('#rau').value });
-    const qr = r.qr ? (() => { const q = qrcode(0, 'M'); q.addData(r.qr); q.make(); return q.createSvgTag(3, 0); })() : '';
-    const corps = `<div class="rel-imp"><h2 style="text-align:center;font-size:15px">${esc(r.agence.nom)} — Relevé de compte</h2>
-      <div>Client : <b>${esc(r.client.nom)}</b>${r.client.telephone ? ' · ' + esc(r.client.telephone) : ''}<br>Période : du ${dateFr(r.du)} au ${dateFr(r.au)} · émis le ${dateFr(r.emis_le)}</div>
-      <table style="width:100%;border-collapse:collapse;margin:8px 0" border="1" cellpadding="3"><tr><th>Date</th><th>Reçu</th><th>Opération</th><th>Entrée</th><th>Sortie</th><th>Solde</th></tr>
-      <tr><td colspan="5"><b>Solde au ${dateFr(r.du)}</b></td><td align="right"><b>${fmt(r.solde_depart)}</b></td></tr>
-      ${r.lignes.map((l) => `<tr><td>${dateFr(l.date)}</td><td>${esc(l.recu)}</td><td>${esc(l.libelle)}${l.frais ? ' ' + fmt(l.frais) + ' ' + SYMB + '' : ''}</td><td align="right">${l.entree ? fmt(l.entree) : ''}</td><td align="right">${l.sortie ? fmt(l.sortie) : ''}</td><td align="right">${l.frais ? '' : fmt(l.solde)}</td></tr>`).join('')}
-      <tr><td colspan="3"><b>Total</b></td><td align="right"><b>${fmt(r.entrees)}</b></td><td align="right"><b>${fmt(r.sorties)}</b></td><td align="right"><b>${fmt(r.solde_final)}</b></td></tr></table>
-      <div>Solde final : <b>${fmt(r.solde_final)} ${SYMB}</b> · ${r.nb} opération(s). Les frais payés en espèces ne comptent pas dans le solde.</div>
-      ${r.code ? `<div style="display:flex;gap:10px;align-items:center;margin-top:8px">${qr}<div>Code de contrôle : <b>${esc(r.code)}</b><br><span class="doux" style="font-size:10px">${esc(r.qr)}</span></div></div>` : ''}
-      ${r.mention ? `<p style="font-size:11px">${esc(r.mention)}</p>` : ''}</div>`;
+    const r = await apiOk('releve', Object.assign({ client_id: c.id, du: $('#rdu').value, au: $('#rau').value, vue: ($('#rvue') || {}).value || 'CONSOLIDE' }, etendue()));
+    const corps = releveHtml(r);
     $('#rres').innerHTML = `<div class="carte">${corps}<button class="btn plein" id="rpdf">Imprimer / PDF</button></div>`;
     surClic('#rpdf', () => {
       const z = $('#impression'); z.className = 'f-a4'; z.innerHTML = corps;
@@ -3801,7 +4277,7 @@ VUES.plan_releve = (p) => {
   titre('Relevé du plan');
   afficher('<div class="carte"><div class="doux">Chargement…</div></div>');
   apiOk('plan_releve', { id: p.id }).then((r) => {
-    const qr = r.qr ? (() => { const q = qrcode(0, 'M'); q.addData(r.qr); q.make(); return q.createSvgTag(3, 0); })() : '';
+    const qr = r.qr ? (qrSvg(r.qr, 3, null) || `<div class="doux">${MENTION_QR}</div>`) : '';
     const corps = `<div class="rel-imp"><h2 style="text-align:center;font-size:15px">${esc(r.agence.nom)} — Plan d'épargne</h2>
       <div>Client : <b>${esc(r.client.nom)}</b><br>Objectif ${fmt(r.plan.objectif)} ${SYMB} avant le ${dateFr(r.plan.date_cible)} · ${fmt(r.plan.mise)} ${SYMB} ${LIB_FREQ[r.plan.frequence] || ''} · émis le ${dateFr(r.emis_le)}</div>
       <table style="width:100%;border-collapse:collapse;margin:8px 0" border="1" cellpadding="3"><tr><th>Date</th><th>Reçu</th><th>Opération</th><th>Versé</th><th>Retiré</th><th>Total</th></tr>
@@ -3809,7 +4285,8 @@ VUES.plan_releve = (p) => {
       <div>Montant versé : <b>${fmt(r.plan.verse)} ${SYMB}</b> sur ${fmt(r.plan.objectif)} ${SYMB} (${r.plan.pct} %)</div>
       ${r.code ? `<div style="display:flex;gap:10px;align-items:center;margin-top:8px">${qr}<div>Code de contrôle : <b>${esc(r.code)}</b></div></div>` : ''}
       ${r.mention ? `<p style="font-size:11px">${esc(r.mention)}</p>` : ''}</div>`;
-    afficher(`<div class="carte">${corps}<button class="btn plein" id="rpdf">Imprimer / PDF</button></div>`);
+    const annP = blocAnnuler('Versements', r.ops);
+    afficher(`<div class="carte">${corps}<button class="btn plein" id="rpdf">Imprimer / PDF</button></div>${annP ? `<div class="carte">${annP}</div>` : ''}`); lierAnnuler();
     surClic('#rpdf', () => {
       const z = $('#impression'); z.className = 'f-a4'; z.innerHTML = corps;
       let st = $('#style-page'); if (!st) { st = document.createElement('style'); st.id = 'style-page'; document.head.appendChild(st); }
@@ -4002,13 +4479,13 @@ async function adogbeMarges(actif, bar, lier) {
 async function adogbeAbandons(actif, bar, lier) {
   const r = await apiOk('adogbe_abandons');
   if (!actif()) return;
-  const carte = (x, bout) => `<div class="carte"><div class="ligne"><b>${esc(x.client)}</b><span class="badge">${esc({ PROPOSE: 'À valider', VALIDE: 'Validé', REFUSE: 'Refusé' }[x.statut] || x.statut)}</span></div>
+  const carte = (x, bout) => `<div class="carte"><div class="ligne"><b>${esc(x.client)}</b><span class="badge">${esc({ PROPOSE: 'À valider', VALIDE: 'Validé', REFUSE: 'Refusé', ANNULE: 'Annulé' }[x.statut] || x.statut)}</span></div>
     <div class="doux">${esc(x.bouquet)} · carte ${esc(x.carte_id)} · proposé par ${esc(x.propose_par)} le ${dateFr(x.propose_le)}</div>
     <div class="ligne"><span>Versé ${fmt(x.cotise)} ${SYMB} · pénalité ${fmt(x.penalite)} ${SYMB}</span><b>à rendre ${fmt(x.remboursement)} ${SYMB}</b></div>
-    <div class="doux">Motif : ${esc(x.motif)}${x.motif_decision ? ' · décision : ' + esc(x.motif_decision) : ''}</div>${bout || ''}</div>`;
+    <div class="doux">Motif : ${esc(x.motif)}${x.motif_decision ? ' · décision : ' + esc(x.motif_decision) : ''}</div>${blocAnnuler('Annuler cet abandon', x.ops)}${bout || ''}</div>`;
   afficher(bar + (r.en_attente.length ? '<div class="carte"><h3>Abandons à valider</h3></div>' + r.en_attente.map((x) => carte(x, estRole('ADMIN') ? `<div class="liste-boutons"><button class="btn plein" data-oui="${esc(x.id)}">Valider</button><button class="btn danger" data-non="${esc(x.id)}">Refuser</button></div>` : '')).join('') : '<div class="carte"><p>Aucun abandon en attente.</p></div>') +
     (r.historique.length ? '<div class="carte"><h3>Historique</h3></div>' + r.historique.map((x) => carte(x)).join('') : ''));
-  lier();
+  lier(); lierAnnuler();
   surClic('[data-oui]', (el) => action(el, async () => { if (!enLigneRequis()) return; const v = await apiOk('adogbe_abandon_decider', { id: el.dataset.oui, decision: 'APPROUVER' }); toast(v.message); rafraichir(); }));
   surClic('[data-non]', (el) => action(el, async () => {
     const m = prompt('Motif du refus :'); if (!m) return;
@@ -4164,7 +4641,7 @@ VUES.adogbe = (p) => {
 
 VUES.verifier_releve = () => {
   titre('Vérifier un relevé');
-  afficher(`<div class="carte"><div class="doux">Collez le texte sous le QR du relevé (il commence par AGNREL|).</div>
+  afficher(`<div class="carte"><div class="doux">Collez le texte sous le QR du relevé (il commence par AGNREL, AGNRELV ou AGNRELX).</div>
     <textarea id="vct" rows="3" style="width:100%"></textarea><button class="btn plein" id="vgo">Vérifier</button><div id="vres"></div></div>`);
   surClic('#vgo', (b) => action(b, async () => {
     const r = await apiOk('releve_verifier', { contenu: $('#vct').value });
@@ -4643,6 +5120,7 @@ VUES.arretes = () => {
         <div class="doux">${Object.keys(a.billetage).sort((x, y) => y - x).map((k) => `${a.billetage[k]} × ${fmt(k)}`).join(' · ')}</div>
         ${a.commentaire ? `<div>${esc(a.commentaire)}</div>` : ''}
         ${a.decision ? `<div class="doux">Décision : ${esc(DECISION_ARRETE[a.decision] || a.decision)} · ${esc(a.decide_par)}</div>` : ''}
+        ${blocAnnuler('Écart ajusté', a.ops)}
         <button class="btn second" data-imp="${a.id}">Imprimer l'arrêté</button>
         ${chef && a.statut === 'A_VALIDER' && a.login !== moi().login && a.saisi_par !== moi().login ? `<div class="liste-boutons"><button class="btn" data-d="AJUSTER" data-id="${a.id}">Ajuster la caisse</button>
           <button class="btn second" data-d="CONSTATER" data-id="${a.id}">Constater</button><button class="btn danger" data-d="REJETER" data-id="${a.id}">Faire recompter</button></div>` : ''}</div>`;
@@ -4652,7 +5130,7 @@ VUES.arretes = () => {
       ${chef ? `<div class="carte"><label>Faire l'arrêté d'un autre agent (compté devant vous)</label><select id="ag"><option value="">—</option>${(D().destinataires || []).map((x) => `<option value="${esc(x.login)}">${esc(x.nom)}</option>`).join('')}</select></div>` : ''}
       ${manq.length ? `<div class="alerte ${r.obligatoire ? 'rouge' : ''}">Arrêtés manquants : ${manq.map((m) => `${esc(nomUtil(m.login))} le ${dateFr(m.jour)}`).join(', ')}</div>` : ''}
       ${r.arretes.map(carte).join('') || '<p class="doux">Aucun arrêté.</p>'}`);
-    surClic('#nv', () => aller('arrete', {}));
+    surClic('#nv', () => aller('arrete', {})); lierAnnuler();
     surClic('[data-imp]', (el) => imprimerRecu(recuArrete(r.arretes.find((x) => x.id === el.dataset.imp))));
     const ag = $('#ag'); if (ag) ag.addEventListener('change', () => { if (ag.value) aller('arrete', { login: ag.value }); });
     surClic('[data-d]', (el) => action(el, async () => {
@@ -4770,6 +5248,7 @@ VUES.produit = () => {
 };
 
 const LIBELLE_PARAMETRE = {
+  commission_rythme: 'Commission des cartes de plusieurs mois',
   pin_depart_mode: 'Code PIN de départ : mode (FIXE ou HASARD)', pin_depart_code: 'Code PIN de départ en mode FIXE (4 chiffres)',
   pin_reinit_chef: 'Code PIN client : le chef peut en générer un', pin_reinit_caissier: 'Code PIN client : le caissier peut en générer un', pin_reinit_collecteur: 'Code PIN client : le collecteur peut en générer un (son portefeuille)',
   agence_code: 'Code de l\'agence', agence_nom: 'Nom de l\'agence', agence_telephone: 'Téléphone de l\'agence', message_ticket: 'Message du reçu',
@@ -4822,24 +5301,54 @@ VUES.cycles = (p) => {
   }).catch((e) => afficher(`<div class="alerte rouge">${esc(e.message)}</div>`));
 };
 
-VUES.parametres = () => {
+VUES.parametres = (p) => {
+  p = p || {};
   const actif = ecranActif();
   titre('Paramètres de l\'agence');
   afficher('<p class="doux">Chargement…</p>');
   apiOk('parametres').then((r) => {
     if (!actif()) return;
-    afficher((estRole('ADMIN') && D().agence && D().agence.maitre_lie ? '<div class="carte"><button class="btn second plein" id="bfraisg">Reprendre les frais du groupe</button><div class="doux">Remplit seulement les frais que l\'agence n\'a pas renseignés ; ceux déjà saisis ne sont jamais modifiés.</div></div>' : '') + r.parametres.map((x, i) => `<div class="carte"><label>${esc(LIBELLE_PARAMETRE[x.cle] || x.cle)}</label>
+    const L = r.parametres, RB = window.AGN_RUBRIQUES, rub = (x) => window.agnRubriqueParam(x.cle);
+    const carte = (x, i, etiq) => `<div class="carte"><label>${esc(LIBELLE_PARAMETRE[x.cle] || x.cle)}</label>${etiq ? `<div class="doux">${esc(etiq)}</div>` : ''}
       ${x.choix ? `<select data-i="${i}">${x.choix.map((c) => `<option ${String(x.valeur).toUpperCase() === c ? 'selected' : ''}>${c}</option>`).join('')}</select>`
         : `<input data-i="${i}" value="${esc(x.valeur)}" ${x.nombre ? 'inputmode="numeric"' : ''}>`}
-      <div class="doux">${esc(x.description)}</div></div>`).join('') + '<p class="doux">Chaque modification est enregistrée dès que vous quittez le champ.</p>');
-    surClic('#bfraisg', (b) => action(b, async () => { if (!enLigneRequis()) return; const v = await apiOk('frais_groupe_sync'); toast(v.message, 6000); rafraichir(); }));
-    document.querySelectorAll('[data-i]').forEach((e) => e.addEventListener('change', () => action(null, async () => {
-      const x = r.parametres[Number(e.dataset.i)];
+      <div class="doux">${esc(x.description)}</div></div>`;
+    const lier = (zone) => zone.querySelectorAll('[data-i]').forEach((e) => e.addEventListener('change', () => action(null, async () => {
+      const x = L[Number(e.dataset.i)];
       if (x.cle === 'pin_depart_mode' && e.value === 'FIXE' && !confirm('Code fixe : le même code de départ est donné à tous les nouveaux clients. Si quelqu\'un obtient un lien et ne connaît que ce code, il peut entrer tant que le client ne l\'a pas changé. Choisir le code fixe ?')) { e.value = x.valeur; return; }
       try { await apiOk('parametre_enregistrer', { cle: x.cle, valeur: e.value }); x.valeur = e.value; toast('Enregistré : ' + (LIBELLE_PARAMETRE[x.cle] || x.cle)); }
       catch (err) { e.value = x.valeur; throw err; }
       const d = await apiOk('donnees'); S.donnees = d.donnees; await sauver('donnees');
     })));
+    const accueil = () => {
+      titre('Paramètres de l\'agence'); p.rub = '';
+      const n = (id) => L.filter((x) => rub(x).r === id).length;
+      afficher((estRole('ADMIN') && D().agence && D().agence.maitre_lie ? '<div class="carte"><button class="btn second plein" id="bfraisg">Reprendre les frais du groupe</button><div class="doux">Remplit seulement les frais que l\'agence n\'a pas renseignés ; ceux déjà saisis ne sont jamais modifiés.</div></div>' : '')
+        + `<div class="carte"><input id="prq" type="search" placeholder="Rechercher un paramètre (nom ou description)" value="${esc(p.q || '')}" aria-label="Rechercher un paramètre"></div><div id="prres"></div>`);
+      surClic('#bfraisg', (b) => action(b, async () => { if (!enLigneRequis()) return; const v = await apiOk('frais_groupe_sync'); toast(v.message, 6000); rafraichir(); }));
+      const dessiner = () => {
+        const q = ($('#prq').value || '').trim().toLowerCase(); p.q = q; const zone = $('#prres');
+        if (!q) {
+          zone.innerHTML = '<div class="grille-rub">' + RB.filter((x) => n(x.id)).map((x) => `<button class="carte rub" data-rub="${x.id}"><b>${esc(x.titre)}</b><div class="doux">${n(x.id)} paramètre(s)</div></button>`).join('') + '</div><p class="doux">Chaque modification est enregistrée dès que vous quittez le champ.</p>';
+          surClic('[data-rub]', (b) => { p.rub = b.dataset.rub; rubrique(); });
+          return;
+        }
+        const t = L.map((x, i) => [x, i]).filter(([x]) => (x.cle + ' ' + (LIBELLE_PARAMETRE[x.cle] || '') + ' ' + x.description).toLowerCase().includes(q));
+        zone.innerHTML = (t.length ? t.map(([x, i]) => carte(x, i, RB.find((y) => y.id === rub(x).r).titre)).join('') : '<p class="doux">Aucun paramètre ne correspond.</p>');
+        lier(zone);
+      };
+      $('#prq').addEventListener('input', dessiner); dessiner();
+    };
+    const rubrique = () => {
+      const d = RB.find((x) => x.id === p.rub); titre(d.titre);
+      const liste = L.map((x, i) => [x, i, rub(x)]).filter(([, , y]) => y.r === d.id);
+      const bloc = (t) => t.map(([x, i]) => carte(x, i)).join('');
+      afficher('<div class="carte"><button class="btn second plein" id="prretour">← Toutes les rubriques</button></div>'
+        + (d.sous ? d.sous.map((nom, k) => { const t = liste.filter(([, , y]) => y.s === k); return t.length ? `<h3 class="sous-rub">${esc(nom)}</h3>` + bloc(t) : ''; }).join('') : bloc(liste))
+        + '<p class="doux">Chaque modification est enregistrée dès que vous quittez le champ.</p>');
+      surClic('#prretour', () => accueil()); lier($('#vue') || document);
+    };
+    if (p && p.rub) rubrique(); else accueil();
   }).catch((e) => afficher(`<div class="alerte rouge">${esc(e.message)}</div>`));
 };
 
@@ -4931,13 +5440,36 @@ VUES.reglages = () => {
     <div class="grille">${FORMATS_LOGO.map(([k, l]) => `<label><input type="checkbox" class="lgf" data-f="${k}" style="width:auto" ${(LOGOS().logo_formats || ['a4']).includes(k) ? 'checked' : ''}> ${l}</label>`).join('')}</div>
     <button class="btn second plein" id="lg-fm">Enregistrer les formats</button></div>` : ''}
     <div class="carte"><h3>Mon compte</h3>
-    <label>Ancien mot de passe</label><input id="a" type="password"><label>Nouveau mot de passe</label><input id="n" type="password">
+    <label>Ancien mot de passe</label><input id="a" type="password">${champsNouveauMdp('Nouveau mot de passe')}
     <button class="btn second plein" id="mdp">Changer le mot de passe</button>
     <label>Couleur de l'application (pour vous seulement)</label>
     <div class="pastilles">${Object.keys(THEMES).map((k) => `<button type="button" class="pastille ${(S.session.utilisateur.theme || 'VERT') === k ? 'actif' : ''}" data-th="${k}" style="background:${THEMES[k][1]}" aria-label="${THEMES[k][0]}" title="${THEMES[k][0]}"></button>`).join('')}</div>
     <button class="btn second plein" data-th="VERT">Revenir à la couleur par défaut (vert)</button>
-    <button class="btn danger plein" id="dec">Se déconnecter</button>
+    <label>Notifications sur ce téléphone</label>
+    <div class="doux" id="pu-etat">…</div>
+    <button class="btn second plein" id="pu-bt" hidden></button>
+    </div>
+    <div class="carte" id="rg-pied"><button class="btn danger plein" id="dec">Se déconnecter</button>
     <p class="doux">Terminal : ${esc(S.appareil)} · version ${VERSION_APP} · ${mesEnAttente().length} opération(s) en attente</p></div>`);
+  (() => {   // v5.90 : sections repliables, tout fermé au départ, état mémorisé par utilisateur
+    const cle = 'agn_reglages_sections_' + moi().login, v = $('#vue');
+    const lire = () => { try { return JSON.parse(localStorage.getItem(cle)) || []; } catch (er) { return []; } };
+    const noms = { 'Impression des reçus': 'recus', 'Logo de l\'agence': 'logo', 'Mon compte': 'compte' };
+    const ouv = lire();
+    Array.from(v.children).forEach((c) => {
+      const h = c.querySelector('h3'), id = h && noms[h.textContent]; if (!id || c.id === 'rg-pied') return;
+      const nom = h.textContent, o = ouv.indexOf(id) !== -1; h.remove();
+      const bt = document.createElement('button'); bt.className = 'section-accueil'; bt.dataset.sr = id; bt.setAttribute('aria-expanded', String(o));
+      bt.innerHTML = `<span class="chev">${o ? '▾' : '▸'}</span><b>${esc(nom)}</b>`;
+      c.hidden = !o; c.id = 'sr-' + id; v.insertBefore(bt, c);
+      bt.addEventListener('click', () => {
+        const x = lire(), k = x.indexOf(id), ferme = k !== -1;
+        if (ferme) x.splice(k, 1); else x.push(id);
+        try { localStorage.setItem(cle, JSON.stringify(x)); } catch (er) { /* tant pis : tout fermé */ }
+        c.hidden = ferme; bt.setAttribute('aria-expanded', String(!ferme)); bt.querySelector('.chev').textContent = ferme ? '▸' : '▾';
+      });
+    });
+  })();
   const lire = () => { g.impression = $('#imp').value; g.largeur = Number($('#larg').value); g.accents = $('#acc').checked; g.indicatif = $('#ind').value.replace(/\D/g, ''); document.querySelectorAll('.qrf').forEach((x) => { g['qr_' + x.dataset.f] = x.checked; }); };
   surClic('#ok', (b) => action(b, async () => { lire(); await sauver('reglages'); toast('Réglages enregistrés'); }));
   surClic('#test', () => { lire(); imprimerRecu({ guid: 'test', type: 'ESSAI', date: dateHeureLocale(), recu: 'ESSAI', client: 'Test d\'impression éèàç', montant: 1234, statut: 'VALIDE', code_collecteur: moi().code_collecteur, qr: 'AGN|ESSAI|1234' }); });
@@ -4960,13 +5492,10 @@ VUES.reglages = () => {
     try { await apiOk('theme_enregistrer', { theme: c }); toast('Couleur enregistrée'); } catch (e) { toast('Hors ligne : couleur gardée sur ce téléphone seulement'); }
     aller('reglages', {}, true);
   }));
-  surClic('#mdp', (b) => action(b, async () => { await apiOk('mot_de_passe', { ancien: $('#a').value, nouveau: $('#n').value }); toast('Mot de passe changé'); }));
-  surClic('#dec', (b) => action(b, async () => {
-    const n = mesEnAttente().length;
-    if (n && !confirm(`${n} opération(s) ne sont pas encore envoyées. Elles resteront sur ce téléphone jusqu'à votre prochaine connexion. Se déconnecter ?`)) return;
-    try { await api('deconnexion'); } catch (e) { /* hors ligne : on se déconnecte quand même */ }
-    S.session.token = ''; await sauver('session'); S.pile = []; aller(S.session.via_maitre && S.maitre ? 'maitre' : 'connexion');
-  }));
+  brancherOeil();
+  surClic('#mdp', (b) => action(b, async () => { await apiOk('mot_de_passe', { ancien: $('#a').value, nouveau: nouveauMdpConfirme() }); toast('Mot de passe changé'); $('#a').value = ''; $('#n').value = ''; $('#n2').value = ''; }));
+  surClic('#dec', (b) => action(b, quitterAgence));
+  pushAfficher();
 };
 
 /* ---------------- Démarrage ---------------- */
@@ -5237,6 +5766,27 @@ function tgDetail(id, dr, liste, actif, lienInfo) {
   }).catch((e) => { if (actif()) afficher(`<div class="alerte rouge">${esc(e.message)}</div>`); });
 }
 
+/* v5.76 : fin de session et inactivité, lues sur le téléphone (même hors ligne). L'horloge du téléphone décide ; le serveur refuse de toute façon une session expirée. */
+let derniereAction = Date.now();
+function noterAction() { derniereAction = Date.now(); }
+async function fermerSessionsLocales(message) {
+  const ag = S.session && S.session.token ? S.session : null;
+  if (ag && navigator.onLine) { try { await Promise.race([api('deconnexion'), new Promise((_, ko) => setTimeout(ko, 3000))]); } catch (e) { /* hors ligne ou lent : on se déconnecte quand même */ } }
+  if (S.session) { S.session.token = ''; await sauver('session'); }
+  if (S.maitre) { S.maitre = null; await sauver('maitre'); }
+  S.pile = []; aller('connexion', { message });
+}
+async function surveillerSessions() {
+  const now = Date.now(), ag = S.session && S.session.token ? S.session : null, mt = S.maitre && S.maitre.token ? S.maitre : null;
+  if (!ag && !mt) return false;
+  const fini = (x) => x && Number(x.fin_ms) > 0 && now >= Number(x.fin_ms);
+  if (fini(ag) || fini(mt)) { await fermerSessionsLocales('Session expirée : reconnectez-vous (avec du réseau). Vos opérations en attente sont gardées.'); return true; }
+  const lim = (x) => (x && Number(x.inactivite_min) > 0 ? Number(x.inactivite_min) : 0);
+  const min = [lim(ag), lim(mt)].filter(Boolean).sort((a, b) => a - b)[0];
+  if (min && now - derniereAction > min * 60000) return await fermerSessionsLocales(`Déconnecté après ${min} minutes sans activité. Vos opérations en attente sont gardées.`), true;
+  return false;
+}
+
 async function demarrer() {
   await DB.ouvrir();
   await charger();
@@ -5248,6 +5798,10 @@ async function demarrer() {
   window.addEventListener('offline', majEtat);
   setInterval(() => { if (mesEnAttente().length) synchroniser(true); }, 60000);
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  ['pointerdown', 'keydown', 'touchstart', 'scroll'].forEach((e) => window.addEventListener(e, noterAction, { passive: true, capture: true }));
+  setInterval(() => surveillerSessions().catch(() => {}), 15000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) surveillerSessions().catch(() => {}); });
+  if (await surveillerSessions()) return;   // session déjà finie à l'ouverture : on part sur l'écran de connexion
   if (S.session && S.session.token) { aller('accueil'); synchroniser(true); }
   else if (S.maitre && S.maitre.token) aller('maitre');
   else aller('connexion', {});

@@ -137,6 +137,19 @@ function agnEcheancier(debut, nbEcheances, joursExclus, datesExclues, pas, decal
  * cond  : conditions figées du contrat (nb_echeances, jours_exclus, dates_exclues, prelev_tontine, prelev_epargne)
  * ops   : opérations VALIDE de la carte (COTISATION, ANNULATION…) déjà filtrées
  */
+/* v6.07 : commission prise sur un cumul de mises d'un compte ('T' tontine, 'E' épargne).
+   Règle habituelle (R-014) : les premières mises. Carte ouverte avec l'option PAR_MOIS (colonne commission_rythme) : la première mise de chaque mois payé,
+   un mois = 31 échéances (1, 32, 63…). Un produit qui a plus de prélèvements que de mois garde la règle habituelle, sinon il en perdrait. */
+function agnCommissionParMois(carte, cond, compte) {
+  var p = Number(compte === 'E' ? cond.prelev_epargne : cond.prelev_tontine) || 0;
+  return String(carte.commission_rythme) === 'PAR_MOIS' && p > 1 && p <= Math.ceil((Number(cond.nb_echeances) || 0) / 31);
+}
+function agnCommissionPrise(carte, cond, compte, cumul) {
+  var mise = Number(compte === 'E' ? carte.mise_epargne : carte.mise_tontine) || 0, max = (Number(compte === 'E' ? cond.prelev_epargne : cond.prelev_tontine) || 0) * mise;
+  if (!agnCommissionParMois(carte, cond, compte) || !(mise > 0)) return Math.min(max, cumul);
+  var mois = 31 * mise, n = Math.floor(cumul / mois);
+  return Math.min(max, n * mise + Math.min(mise, cumul - n * mois));
+}
 function agnEtatCarte(carte, cond, ops, aujourdhui) {
   var n = Number(cond.nb_echeances) || 0;
   var miseT = Number(carte.mise_tontine) || 0;
@@ -162,8 +175,7 @@ function agnEtatCarte(carte, cond, ops, aujourdhui) {
   for (var i = 0; i < ech.length; i++) if (ech[i] <= aujourdhui) passees++;
   var attenduT = passees * miseT;
   var prelT = (Number(cond.prelev_tontine) || 0) * miseT;
-  var prelE = (Number(cond.prelev_epargne) || 0) * miseE;
-  var commT = Math.min(prelT, cotT), commE = Math.min(prelE, cotE);
+  var commT = agnCommissionPrise(carte, cond, 'T', cotT), commE = agnCommissionPrise(carte, cond, 'E', cotE);
   var dateFin = ech.length ? ech[ech.length - 1] : carte.date_debut;
   var pleine = totalT + totalE > 0 && cotT >= totalT && cotE >= totalE;
   return {
@@ -233,17 +245,48 @@ function agnCommissionsParOp(carte, cond, ops) {
 
 /** Même calcul, compte par compte : { guid: { t: commission tontine, e: commission épargne } }. */
 function agnCommissionsDetail(carte, cond, ops) {
-  var prelT = (Number(cond.prelev_tontine) || 0) * (Number(carte.mise_tontine) || 0);
-  var prelE = (Number(cond.prelev_epargne) || 0) * (Number(carte.mise_epargne) || 0);
   var cumT = 0, cumE = 0, res = {};
   (ops || []).filter(function (o) { return o.type === 'COTISATION' && o.statut === 'VALIDE'; })
     .sort(function (a, b) { return String(a.date_terrain).localeCompare(String(b.date_terrain)) || String(a.guid).localeCompare(String(b.guid)); })
     .forEach(function (o) {
       var t = Number(o.part_tontine) || 0, e = Number(o.part_epargne) || 0;
-      var cT = Math.max(0, Math.min(t, prelT - cumT)), cE = Math.max(0, Math.min(e, prelE - cumE));
+      var cT = agnCommissionPrise(carte, cond, 'T', cumT + t) - agnCommissionPrise(carte, cond, 'T', cumT), cE = agnCommissionPrise(carte, cond, 'E', cumE + e) - agnCommissionPrise(carte, cond, 'E', cumE);
       cumT += t; cumE += e;
       res[o.guid] = { t: cT, e: cE };
     });
+  return res;
+}
+
+/* ---------- v6.02 : opérations annulées ----------
+   Une opération annulée garde sa place à sa date ; son annulation est un mouvement contraire (montants en négatif) à la date de l'annulation.
+   Les opérations annulées avant la v6.02 n'ont pas de date d'annulation : elles restent ignorées. */
+function agnComptee(o) { return o.statut === 'VALIDE' || (o.statut === 'ANNULEE' && !!o.annule_le); }
+function agnReprise(o) { return String(o.guid).indexOf('IMP-') === 0; }
+/** [{ o, date, s }] dans l'ordre : s = 1 à la date de l'opération, -1 à la date de son annulation. */
+function agnEvenements(ops) {
+  var l = [];
+  (ops || []).forEach(function (o) {
+    if (!agnComptee(o)) return;
+    var d = String(o.date_terrain), x = String(o.annule_le || '');
+    l.push({ o: o, date: d, s: 1 });
+    if (o.statut === 'ANNULEE') l.push({ o: o, date: x < d ? d : x, s: -1 });
+  });
+  return l.sort(function (a, b) { return a.date.localeCompare(b.date) || b.s - a.s; });
+}
+/** Commissions datées : [{ o, date, t, e, annul, suite }]. annul = commission du versement annulé ; suite = commission reprise ce jour-là sur les autres versements. */
+function agnCommissionsJournal(carte, cond, ops) {
+  var cT = 0, cE = 0, de = {}, res = [];
+  agnEvenements((ops || []).filter(function (o) { return o.type === 'COTISATION'; })).sort(function (a, b) {
+    return a.date.localeCompare(b.date) || b.s - a.s || String(a.o.guid).localeCompare(String(b.o.guid));
+  }).forEach(function (ev) {
+    var t = Number(ev.o.part_tontine) || 0, e = Number(ev.o.part_epargne) || 0, aT = agnCommissionPrise(carte, cond, 'T', cT), aE = agnCommissionPrise(carte, cond, 'E', cE);
+    cT += ev.s * t; cE += ev.s * e;
+    var dT = agnCommissionPrise(carte, cond, 'T', cT) - aT, dE = agnCommissionPrise(carte, cond, 'E', cE) - aE;
+    if (ev.s > 0) { de[ev.o.guid] = { t: dT, e: dE }; res.push({ o: ev.o, date: ev.date, t: dT, e: dE }); return; }
+    var x = de[ev.o.guid];
+    res.push({ o: ev.o, date: ev.date, t: -x.t, e: -x.e, annul: true });
+    if (dT + x.t || dE + x.e) res.push({ o: ev.o, date: ev.date, t: dT + x.t, e: dE + x.e, suite: true });
+  });
   return res;
 }
 
@@ -473,12 +516,76 @@ function agnRetenuesDeboursement(o) {
   return { penalite: pen, frais_service: fs };
 }
 
+/** Opération qui ferme une carte (la dette restante passe sur l'épargne). */
+function agnFermeture(o) { return agnComptee(o) && ((o.type === 'DEBOURSEMENT' && String(o.avance) !== 'OUI') || o.type === 'LIVRAISON_ADOGBE' || o.type === 'ABANDON_ADOGBE'); }
+
+/**
+ * v6.02 : frais, pénalités et frais de service pris sur un compte d'un client, suivis dans le temps.
+ * Le compte est rejoué jour après jour ; quand il est négatif, la dette rembourse d'abord les frais les plus anciens.
+ * Retour : [{ cle, paye, cours, reste, suites: [{ date, montant }] }] — paye / cours : à l'inscription ; reste : non payé à la date « au » ; suites : paiements (ou reprises) datés.
+ */
+function agnFraisSurCompte(ops, cartes, condDe, closes, au) {
+  var surCompte = function (x) { return agnEstFrais(x.type) && /^(TONTINE|EPARGNE)$/i.test(String(x.compte)); };
+  if (!ops.some(function (x) { return agnComptee(x) && (surCompte(x) || (x.type === 'DEBOURSEMENT' && (Number(x.report_dette) || (Number(x.retenue) && String(x.compte).toUpperCase() === 'EPARGNE')))); })) return [];
+  var K = {}, solde = 0, items = [], suivi = {}, evs = agnEvenements(ops);
+  cartes.forEach(function (k) {
+    var c = condDe[k.contrat_id] || {};
+    K[k.id] = { T: 0, E: 0, autre: 0, items: [], ferme: !!closes[k.id], k: k, c: c };
+  });
+  var bouge = function (liste, s, it) { if (s > 0) { liste.push(it); return; } for (var i = 0; i < liste.length; i++) if (liste[i].id === it.id) { liste.splice(i, 1); return; } };
+  var frais = function (liste, s, cle, montant, date, touche) {
+    if (!montant) return;
+    bouge(liste, s, { id: cle, cle: cle, montant: montant, date: date });
+    if (s > 0) suivi[cle] = { cle: cle, montant: montant, paye: 0, cours: 0, reste: 0, suites: [], neuf: true, vu: 0 }; else touche[cle] = true;
+  };
+  for (var i = 0; i < evs.length;) {
+    var jour = evs[i].date, annules = {};
+    for (; i < evs.length && evs[i].date === jour; i++) {   // un versement et ses frais portent la même heure : ils comptent ensemble
+      var x = evs[i].o, s = evs[i].s, n = function (c) { return s * (Number(x[c]) || 0); }, cpt = String(x.compte).toUpperCase(), k = K[x.carte_id];
+      if (x.type === 'COTISATION') { if (k) { k.T += n('part_tontine'); k.E += n('part_epargne'); k.autre += n('dette_tontine'); } solde += n('dette_epargne'); }
+      else if (x.type === 'REGLEMENT_FRAIS') { if (cpt === 'EPARGNE') solde += n('montant'); else if (k) k.autre += n('montant'); }
+      else if (x.type === 'INTERET_EPARGNE' || x.type === 'VERSEMENT_PLAN' || x.type === 'SOLDE_OUVERTURE' || x.type === 'REPORT_ARCHIVE') solde += n('montant');
+      else if (x.type === 'REMBOURSEMENT_AVANCE') solde -= n('montant') + n('retenue');
+      else if (x.type === 'RETRAIT_EPARGNE') { if (x.carte_id && cpt === 'TONTINE') { if (k) k.autre -= n('montant'); } else solde -= n('montant') + n('retenue'); }
+      else if (surCompte(x)) {
+        if (cpt === 'EPARGNE') { solde -= n('montant'); frais(items, s, x.guid, Number(x.montant) || 0, x.date_terrain, annules); }
+        else if (k) { k.autre -= n('montant'); frais(k.items, s, x.guid, Number(x.montant) || 0, x.date_terrain, annules); }
+      } else if (x.type === 'DEBOURSEMENT') {
+        solde += n('dette_epargne') + n('tontine_vers_epargne') - n('epargne_restituee');
+        if (cpt === 'EPARGNE') {
+          var r = agnRetenuesDeboursement(x); solde -= n('retenue');
+          frais(items, s, x.guid + ':PEN', r.penalite, x.date_terrain, annules); frais(items, s, x.guid + ':FS', r.frais_service, x.date_terrain, annules);
+        }
+        if (Number(x.report_dette)) { solde -= n('report_dette'); bouge(items, s, { id: x.guid + ':REP', montant: Number(x.report_dette), date: x.date_terrain, sous: k ? k.items : [] }); }
+      }
+      if (k && agnFermeture(x)) k.ferme = s > 0;
+    }
+    var du = {}, E = solde, allouer = function (dette, liste) {   // les frais les plus récents restent dus en dernier
+      liste.slice().sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); }).forEach(function (it) {
+        var p = Math.min(dette, it.montant); dette -= p;
+        if (it.sous) allouer(p, it.sous); else du[it.cle] = (du[it.cle] || 0) + p;
+      });
+    };
+    Object.keys(K).forEach(function (id) { var c = K[id]; E += c.E - agnCommissionPrise(c.k, c.c, 'E', c.E); if (!c.ferme) allouer(Math.max(0, -(c.T - agnCommissionPrise(c.k, c.c, 'T', c.T) + c.autre)), c.items); });
+    if (E < 0) allouer(-E, items);
+    Object.keys(suivi).forEach(function (cle) {
+      var f = suivi[cle]; if (f.fini) return;
+      var reste = Math.min(f.montant, du[cle] || 0), paye = f.montant - reste;
+      if (annules[cle]) { if (f.vu !== f.paye) f.suites.push({ date: jour, montant: f.paye - f.vu }); f.fini = true; if (jour.slice(0, 10) <= au) f.reste = 0; return; }
+      if (f.neuf) { f.neuf = false; f.paye = paye; f.cours = reste; } else if (paye !== f.vu) f.suites.push({ date: jour, montant: paye - f.vu });
+      f.vu = paye; if (jour.slice(0, 10) <= au) f.reste = reste;
+    });
+  }
+  return Object.keys(suivi).map(function (c) { return suivi[c]; });
+}
+
 /**
  * Produits et charges par nature sur une période, encaissés ou en cours, pour l'agence et par collecteur.
  * d = { ops, cartes, condDe: { contrat_id: conditions figées }, clients, transferts, categories, natures, collecteurs: [logins] }
  * o = { du, au, aujourdhui, repartition: AGENCE|COLLECTE|PRODUITS|EGALE, modeTemp, detail, client_id }
  * En cours : commissions encore à prélever sur les cartes actives (à ce jour) ; frais, pénalités et frais de service
- * pris sur un compte devenu négatif, tant que la dette n'est pas remboursée.
+ * pris sur un compte devenu négatif, tant que la dette n'est pas remboursée. Le produit est daté du jour du paiement (v6.02) :
+ * un mois passé ne change plus. Une annulation est comptée en négatif, à sa date.
  */
 function agnSuivi(d, o) {
   var du = String(o.du), au = String(o.au), auj = String(o.aujourdhui || au);
@@ -517,8 +624,13 @@ function agnSuivi(d, o) {
     login = String(login || '');
     return cols[login] = cols[login] || { login: login, collecte: 0, natures: {}, produits: 0, produits_en_cours: 0, charges: 0, charges_en_cours: 0, charges_reparties: 0 };
   };
-  var ajouter = function (code, login, enc, cours, x, carteId) {
-    if (!enc && !cours) return;
+  // ex : { date, annul, suite, cours0 } — annul : ligne d'une annulation ; suite : effet daté du paiement d'un frais ou d'une commission reprise ; cours0 : part non payée à l'inscription
+  var ajouter = function (code, login, enc, cours, x, carteId, ex) {
+    ex = ex || {};
+    if (!enc && !cours && !ex.cours0) return;
+    var date = String(ex.date || (x ? x.date_terrain : auj));
+    if (x && agnReprise(x)) { if (o.detail) lignes.push({ nature: code, guid: x.guid, date: date, repris: enc, encaisse: 0, en_cours: 0, annul: !!ex.annul, suite: !!ex.suite }); return; }   // reprise d'une ancienne application : jamais un produit
+    if (x && (date.slice(0, 10) < du || date.slice(0, 10) > au)) return;
     if (!parCode[code]) ajouterNature(code, code, 'PRODUIT', '');
     var n = parCode[code];
     n.encaisse += enc; n.en_cours += cours;
@@ -526,126 +638,91 @@ function agnSuivi(d, o) {
     var cn = c.natures[code] = c.natures[code] || { encaisse: 0, en_cours: 0 };
     cn.encaisse += enc; cn.en_cours += cours;
     if (n.sens === 'PRODUIT') { c.produits += enc; c.produits_en_cours += cours; } else if (n.sens !== 'STOCK') { c.charges += enc; c.charges_en_cours += cours; }
-    if (o.detail) lignes.push({ nature: code, collecteur: String(login || ''), encaisse: enc, en_cours: cours, date: x ? String(x.date_terrain) : auj,
+    if (o.detail) lignes.push({ nature: code, collecteur: String(login || ''), encaisse: enc, en_cours: cours, date: date,
       guid: x ? x.guid : '', recu: x ? x.recu : '', client_id: x ? x.client_id : '', carte_id: x ? x.carte_id : (carteId || ''), type: x ? x.type : 'A_VENIR',
-      motif: x ? x.motif : '' });
+      motif: x ? (ex.annul ? 'Annulation : ' : '') + (x.motif || '') : '', annul: !!ex.annul, suite: !!ex.suite, cours0: ex.cours0 || 0 });
   };
   // 1. commissions encaissées (période) et à venir (à ce jour) ; collecte
-  var etats = {};
+  var closes = {};   // cartes fermées sans opération de fermeture (anciennes données) : leur dette n'est pas suivie
   (d.cartes || []).forEach(function (k) {
     if (filtreClient && k.client_id !== filtreClient) return;
     var cond = (d.condDe || {})[k.contrat_id] || {};
     var ops = opsCarte[k.id] || [];
-    var det = agnCommissionsDetail(k, cond, ops);
-    ops.forEach(function (x) {
-      if (x.type !== 'COTISATION' || x.statut !== 'VALIDE' || !dans(x)) return;
-      var g = gest(k.client_id, x.date_terrain);
-      col(g).collecte += Number(x.montant) || 0;
-      if (det[x.guid]) { ajouter('COM_TONTINE', g, det[x.guid].t, 0, x); ajouter('COM_EPARGNE', g, det[x.guid].e, 0, x); }
+    agnEvenements(ops.filter(function (x) { return x.type === 'COTISATION'; })).forEach(function (ev) {
+      if (dans({ date_terrain: ev.date })) col(gest(k.client_id, ev.o.date_terrain)).collecte += ev.s * (Number(ev.o.montant) || 0);
     });
-    var st = etats[k.id] = agnEtatCarte(k, cond, ops, auj);
+    agnCommissionsJournal(k, cond, ops).forEach(function (c) {
+      var g = gest(k.client_id, c.suite ? c.date : c.o.date_terrain), ex = { date: c.date, annul: c.annul, suite: c.suite };
+      ajouter('COM_TONTINE', g, c.t, 0, c.o, '', ex); ajouter('COM_EPARGNE', g, c.e, 0, c.o, '', ex);
+    });
+    var st = agnEtatCarte(k, cond, ops, auj);
     if (k.statut === 'ACTIVE' && st.cotise_tontine + st.cotise_epargne > 0) {
       var g2 = gest(k.client_id, auj + ' 23:59:59');
       ajouter('COM_TONTINE', g2, 0, Math.max(0, (Number(cond.prelev_tontine) || 0) * (Number(k.mise_tontine) || 0) - st.commission_tontine), null, k.id);
       ajouter('COM_EPARGNE', g2, 0, Math.max(0, (Number(cond.prelev_epargne) || 0) * (Number(k.mise_epargne) || 0) - st.commission_epargne), null, k.id);
     }
+    if (k.statut !== 'ACTIVE' && k.statut !== 'CLOTUREE' && !ops.some(agnFermeture)) closes[k.id] = true;
   });
-  // 2. part « en cours » des frais et retenues pris sur un compte devenu négatif (la dette rembourse d'abord les plus anciens)
-  var enCours = {};
-  var allouer = function (dette, items) {
-    items.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
-    items.forEach(function (it) {
-      var p = Math.min(dette, it.montant); dette -= p;
-      if (it.sous) allouer(p, it.sous); else enCours[it.cle] = (enCours[it.cle] || 0) + p;
-    });
-  };
-  var fraisTontine = {};
-  (d.cartes || []).forEach(function (k) {
-    fraisTontine[k.id] = (opsCarte[k.id] || []).filter(function (x) {
-      return x.statut === 'VALIDE' && agnEstFrais(x.type) && String(x.compte).toUpperCase() === 'TONTINE';
-    }).map(function (x) { return { cle: x.guid, montant: Number(x.montant) || 0, date: x.date_terrain }; });
-    if (k.statut === 'ACTIVE' && etats[k.id]) allouer(etats[k.id].dette_tontine, fraisTontine[k.id].slice());
-  });
+  // 2. frais et retenues pris sur un compte du client : payés tout de suite si le compte les couvre, sinon le jour où la dette est remboursée (v6.02)
+  var suivis = {}, parClient = {};
+  (d.cartes || []).forEach(function (k) { (parClient[k.client_id] = parClient[k.client_id] || []).push(k); });
   Object.keys(opsClient).forEach(function (cid) {
     if (filtreClient && cid !== filtreClient) return;
-    var solde = 0, items = [];
-    (d.cartes || []).forEach(function (k) {
-      if (k.client_id !== cid) return;
-      var st = etats[k.id] || agnEtatCarte(k, (d.condDe || {})[k.contrat_id] || {}, opsCarte[k.id] || [], auj);
-      solde += st.cotise_epargne - st.commission_epargne;
-    });
-    opsClient[cid].forEach(function (x) {
-      if (x.statut !== 'VALIDE') return;
-      var cpt = String(x.compte).toUpperCase();
-      if (x.type === 'COTISATION' || x.type === 'DEBOURSEMENT') solde += Number(x.dette_epargne) || 0;
-      if (x.type === 'INTERET_EPARGNE' || x.type === 'VERSEMENT_PLAN' || x.type === 'SOLDE_OUVERTURE' || (x.type === 'REPORT_ARCHIVE' && x.client_id)) solde += Number(x.montant) || 0;
-      if (x.type === 'REGLEMENT_FRAIS' && cpt === 'EPARGNE') solde += Number(x.montant) || 0;
-      if (x.type === 'RETRAIT_EPARGNE') solde -= (Number(x.montant) || 0) + (Number(x.retenue) || 0);
-      if (agnEstFrais(x.type) && cpt === 'EPARGNE') {
-        solde -= Number(x.montant) || 0; items.push({ cle: x.guid, montant: Number(x.montant) || 0, date: x.date_terrain });
-      }
-      if (x.type === 'DEBOURSEMENT') {
-        if (cpt === 'EPARGNE') {
-          var r = agnRetenuesDeboursement(x);
-          solde -= Number(x.retenue) || 0;
-          items.push({ cle: x.guid + ':PEN', montant: r.penalite, date: x.date_terrain }, { cle: x.guid + ':FS', montant: r.frais_service, date: x.date_terrain });
-        }
-        var rep = Number(x.report_dette) || 0;
-        if (rep) { solde -= rep; items.push({ montant: rep, date: x.date_terrain, sous: (fraisTontine[x.carte_id] || []).slice() }); }
-        solde += (Number(x.tontine_vers_epargne) || 0) - (Number(x.epargne_restituee) || 0);
-      }
-    });
-    if (solde < 0) allouer(-solde, items);
+    agnFraisSurCompte(opsClient[cid], parClient[cid] || [], d.condDe || {}, closes, au).forEach(function (f) { suivis[f.cle] = f; });
   });
+  var suivre = function (code, x, cle, m, ev) {   // une ligne à l'inscription (ou à son annulation), puis une par paiement
+    var f = suivis[cle] || { paye: m, cours: 0, reste: 0, suites: [] };
+    ajouter(code, gest(x.client_id, x.date_terrain), ev.s * f.paye, ev.s > 0 ? f.reste : 0, x, '', { date: ev.date, annul: ev.s < 0, cours0: ev.s * f.cours });
+    if (ev.s > 0) f.suites.forEach(function (z) { ajouter(code, gest(x.client_id, z.date), z.montant, 0, x, '', { date: z.date, suite: true }); });
+  };
   // 3. frais, retenues, produits divers, écarts de caisse, dépenses de la période
-  (d.ops || []).forEach(function (x) {
-    if (x.statut !== 'VALIDE' || !dans(x)) return;
+  agnEvenements(d.ops).forEach(function (ev) {
+    var x = ev.o, s = ev.s;
     if (filtreClient && x.client_id !== filtreClient) return;
-    var m = Number(x.montant) || 0;
-    if (x.type === 'DEBOURSEMENT' && Number(x.frais_credit)) ajouter('FRAIS_CREDIT', gest(x.client_id, x.date_terrain), Number(x.frais_credit), 0, x);
-    if (x.type === 'REMBOURSEMENT_CREDIT') { if (Number(x.frais_credit)) ajouter('FRAIS_CREDIT', gest(x.client_id, x.date_terrain), Number(x.frais_credit), 0, x); return; }
-    if (agnEstFrais(x.type)) {
-      var c1 = Math.min(m, enCours[x.guid] || 0);
-      ajouter(x.type, gest(x.client_id, x.date_terrain), m - c1, c1, x);
-    } else if (x.type === 'DEBOURSEMENT' && Number(x.retenue)) {
-      var r2 = agnRetenuesDeboursement(x), g3 = gest(x.client_id, x.date_terrain);
-      var cP, cF;
-      if (String(x.compte).toUpperCase() === 'EPARGNE') { cP = enCours[x.guid + ':PEN'] || 0; cF = enCours[x.guid + ':FS'] || 0; }
+    var m = Number(x.montant) || 0, qui = gest(x.client_id, x.date_terrain), ex = { date: ev.date, annul: s < 0 };
+    var pose = function (code, login, montant) { ajouter(code, login, s * montant, 0, x, '', ex); };
+    if (x.type === 'DEBOURSEMENT' && Number(x.frais_credit)) pose('FRAIS_CREDIT', qui, Number(x.frais_credit));
+    if (x.type === 'REMBOURSEMENT_CREDIT') { if (Number(x.frais_credit)) pose('FRAIS_CREDIT', qui, Number(x.frais_credit)); return; }
+    if (agnEstFrais(x.type)) suivre(x.type, x, x.guid, m, ev);
+    else if (x.type === 'DEBOURSEMENT' && Number(x.retenue)) {
+      var r2 = agnRetenuesDeboursement(x);
+      if (String(x.compte).toUpperCase() === 'EPARGNE') { suivre('PENALITE', x, x.guid + ':PEN', r2.penalite, ev); suivre('FRAIS_SERVICE', x, x.guid + ':FS', r2.frais_service, ev); }
       else {
         // retenues prises sur le montant à débourser : ce qui dépasse ce montant n'a pas été recouvré
         var couvert = Math.min(Number(x.retenue) || 0, Number(x.part_tontine) || 0);
-        var pc = Math.min(r2.penalite, couvert);
-        cP = r2.penalite - pc; cF = Math.max(0, r2.frais_service - (couvert - pc));
+        var pc = Math.min(r2.penalite, couvert), cF = Math.min(r2.frais_service, Math.max(0, r2.frais_service - (couvert - pc)));
+        ajouter('PENALITE', qui, s * pc, s > 0 ? r2.penalite - pc : 0, x, '', ex);
+        ajouter('FRAIS_SERVICE', qui, s * (r2.frais_service - cF), s > 0 ? cF : 0, x, '', ex);
       }
-      ajouter('PENALITE', g3, r2.penalite - Math.min(cP, r2.penalite), Math.min(cP, r2.penalite), x);
-      ajouter('FRAIS_SERVICE', g3, r2.frais_service - Math.min(cF, r2.frais_service), Math.min(cF, r2.frais_service), x);
     } else if (x.type === 'RETRAIT_EPARGNE') {
       var penP = Math.min(Number(x.penalite) || 0, Number(x.retenue) || 0);
-      if (Number(x.retenue) - penP > 0) ajouter('FRAIS_RETRAIT', gest(x.client_id, x.date_terrain), Number(x.retenue) - penP, 0, x);
-      if (penP > 0) ajouter('PENALITE_PLAN', gest(x.client_id, x.date_terrain), penP, 0, x);
+      if (Number(x.retenue) - penP > 0) pose('FRAIS_RETRAIT', qui, Number(x.retenue) - penP);
+      if (penP > 0) pose('PENALITE_PLAN', qui, penP);
+    } else if (x.type === 'REMBOURSEMENT_AVANCE') {
+      pose('FRAIS_SERVICE', qui, Number(x.retenue) || 0);   // v6.01
     } else if (x.type === 'PRET_ACCORD') {
-      ajouter('FRAIS_PRET', gest(x.client_id, x.date_terrain), m, 0, x);
-    } else if (x.type === 'REMBOURSEMENT_PRET') {
-      ajouter('INTERETS_PRET', gest(x.client_id, x.date_terrain), Number(x.pret_interets) || 0, 0, x);
-      ajouter('PENALITE_PRET', gest(x.client_id, x.date_terrain), Number(x.pret_penalite) || 0, 0, x);
+      pose('FRAIS_PRET', qui, m);
+    } else if (x.type === 'REMBOURSEMENT_PRET' || x.type === 'ANNULATION') {   // v6.03 : sur une annulation, seulement la répartition corrigée des autres remboursements du prêt
+      pose('INTERETS_PRET', qui, Number(x.pret_interets) || 0);
+      pose('PENALITE_PRET', qui, Number(x.pret_penalite) || 0);
     } else if (x.type === 'LIVRAISON_ADOGBE') {
-      ajouter('VENTE_ADOGBE', gest(x.client_id, x.date_terrain), Math.max(0, (Number(x.part_tontine) || 0) - m), 0, x);
-      ajouter('COUT_ADOGBE', gest(x.client_id, x.date_terrain), Number(x.cout_adogbe) || 0, 0, x);
+      pose('VENTE_ADOGBE', qui, Math.max(0, (Number(x.part_tontine) || 0) - m));
+      pose('COUT_ADOGBE', qui, Number(x.cout_adogbe) || 0);
     } else if (x.type === 'ABANDON_ADOGBE') {
-      ajouter('PENALITE_ADOGBE', gest(x.client_id, x.date_terrain), Number(x.penalite) || 0, 0, x);
-      ajouter('COMMISSION_RENDUE', gest(x.client_id, x.date_terrain), Number(x.commission_rendue) || 0, 0, x);
+      pose('PENALITE_ADOGBE', qui, Number(x.penalite) || 0);
+      pose('COMMISSION_RENDUE', qui, Number(x.commission_rendue) || 0);
     } else if (filtreClient) {
       return;
     } else if (x.type === 'INTERET_EPARGNE') {
-      ajouter('INTERETS_EPARGNE', x.imputation || '', m + (Number(x.retenue) || 0), 0, x);
+      pose('INTERETS_EPARGNE', x.imputation || '', m + (Number(x.retenue) || 0));
     } else if (x.type === 'PRODUIT_DIVERS') {
-      ajouter(x.categorie || 'PRODUIT_DIVERS', x.imputation || '', m, 0, x);
+      pose(x.categorie || 'PRODUIT_DIVERS', x.imputation || '', m);
     } else if (x.type === 'ECART_CAISSE') {
-      ajouter(Number(x.sens) > 0 ? 'EXCEDENT_CAISSE' : 'MANQUANT_CAISSE', x.caisse, m, 0, x);
+      pose(Number(x.sens) > 0 ? 'EXCEDENT_CAISSE' : 'MANQUANT_CAISSE', x.caisse, m);
     } else if (x.type === 'DEPENSE') {
-      ajouter('DEP:' + x.categorie, x.imputation || '', m, 0, x);
+      pose('DEP:' + x.categorie, x.imputation || '', m);
     } else if (x.type === 'INTERETS_EPARGNE') {
-      ajouter('INTERETS_EPARGNE', gest(x.client_id, x.date_terrain), m, 0, x);
+      pose('INTERETS_EPARGNE', qui, m);
     }
   });
   // 4. charges non imputées : restent à l'agence ou sont réparties entre les collecteurs (paramètre)
@@ -1023,15 +1100,13 @@ function agnHoraireEtat(horaire, maintenant) {
 
 /* ---------- États périodiques à l'autorité de contrôle (v5.42) ---------- */
 /** Correspondance par défaut : compte de l'application -> poste du plan comptable des SFD (à faire valider par le comptable). */
-var AGN_CORRESPONDANCE_SFD = [
-  ['571', '1011', 'Billets et monnaies'], ['4712', '253', 'Comptes d\'épargne à régime spécial'], ['4711', '255', 'Autres dépôts reçus'],
-  ['4718', '332', 'Créditeurs divers'], ['4471', '332', 'Créditeurs divers'], ['2711', '202', 'Crédits à court terme'], ['2712', '202', 'Crédits à court terme'],
-  ['7068', '7021', 'Intérêts sur crédits aux membres ou clients'], ['706', '70293', 'Autres commissions'], ['7061', '70293', 'Autres commissions'],
-  ['70621', '70293', 'Autres commissions'], ['70622', '70293', 'Autres commissions'], ['7063', '70293', 'Autres commissions'], ['7065', '70293', 'Autres commissions'],
-  ['7069', '70293', 'Autres commissions'], ['7064', '709', 'Autres produits d\'exploitation financière'], ['7066', '709', 'Autres produits d\'exploitation financière'],
-  ['7067', '709', 'Autres produits d\'exploitation financière'], ['7011', '711', 'Ventes'], ['758', '72', 'Produits divers d\'exploitation'],
-  ['6711', '602', 'Charges sur opérations avec les clients'], ['6011', '611', 'Achats'], ['3111', '322', 'Stocks de marchandises'],
-  ['6012', '609', 'Autres charges d\'exploitation financière'], ['658', '623', 'Charges diverses d\'exploitation'], ['661', '64', 'Charges de personnel'],
+var AGN_CORRESPONDANCE_SFD = [   // v6.02 : numéros du SYSCOHADA révisé
+  ['571', '1011', 'Billets et monnaies'], ['47122', '253', 'Comptes d\'épargne à régime spécial'], ['47121', '255', 'Autres dépôts reçus'],
+  ['47123', '332', 'Créditeurs divers'], ['47124', '332', 'Créditeurs divers (frais à encaisser)'], ['47125', '332', 'Créditeurs divers (tontine de groupe)'], ['4478', '332', 'Créditeurs divers'],
+  ['47112', '202', 'Crédits à court terme'], ['47113', '202', 'Crédits à court terme'], ['7712', '7021', 'Intérêts sur crédits aux membres ou clients'],
+  ['7061', '70293', 'Autres commissions'], ['70616', '709', 'Autres produits d\'exploitation financière'], ['7011', '711', 'Ventes'], ['758', '72', 'Produits divers d\'exploitation'],
+  ['6741', '602', 'Charges sur opérations avec les clients'], ['6011', '611', 'Achats'], ['3111', '322', 'Stocks de marchandises'],
+  ['658', '623', 'Charges diverses d\'exploitation'], ['661', '64', 'Charges de personnel'],
   ['663', '64', 'Charges de personnel'], ['622', '621', 'Services extérieurs'], ['624', '621', 'Services extérieurs'], ['618', '622', 'Autres services extérieurs'],
   ['628', '622', 'Autres services extérieurs'], ['605', '611', 'Achats'], ['604', '611', 'Achats']
 ];
@@ -1084,15 +1159,27 @@ function agnEtatSfd(ecritures, table, du, au) {
  * la comptabilité et le suivi ne peuvent donc pas se contredire. Chaque écriture est équilibrée par construction ;
  * la contrepartie est le compte du client (tontine, épargne ou acompte de carnet).
  * ops : toutes les opérations ; lignes : suivi.lignes ; natures : suivi.natures [{code, sens, compte, libelle}].
+ * ctx.attente_depuis (v6.00) : à partir de cette date, le client est débité du frais entier ; la part non payée attend dans FRAIS_A_ENCAISSER
+ *   et le produit n'est compté que payé. ctx.reprise : [{date, compte, montant}] (débit positif), écritures de passage à cette méthode.
  */
 function agnEcritures(ops, lignes, natures, planTexte, du, au, ctx) {
   var plan = agnPlanComptable(planTexte);
-  [['CREDIT_CARTE', '2711'], ['FRAIS_CREDIT', '7065'], ['PENALITE_PLAN', '7066'], ['VENTE_ADOGBE', '7011'], ['COUT_ADOGBE', '6011'], ['STOCK_ADOGBE', '3111'], ['PENALITE_ADOGBE', '7067'], ['COMMISSION_RENDUE', '6012'], ['PRET', '2712'], ['INTERETS_PRET', '7068'], ['FRAIS_PRET', '7069'], ['PENALITE_PRET', '7069']].forEach(function (d) { if (!plan[d[0]]) plan[d[0]] = d[1]; });
+  // postes absents du plan de l'agence : numéros du SYSCOHADA révisé (v6.02)
+  [['CREDIT_CARTE', '47112'], ['PRET', '47113'], ['FRAIS_LIGNE', '70610'], ['PENALITE_PLAN', '70616'], ['PENALITE_ADOGBE', '70616'], ['FRAIS_CREDIT', '70618'], ['FRAIS_PRET', '70618'], ['PENALITE_PRET', '70618'], ['INTERETS_PRET', '7712'],
+    ['VENTE_ADOGBE', '7011'], ['COUT_ADOGBE', '6011'], ['STOCK_ADOGBE', '3111'], ['COMMISSION_RENDUE', '6588'], ['FRAIS_A_ENCAISSER', '47124'], ['REPRISE', '47118']].forEach(function (d) { if (!plan[d[0]]) plan[d[0]] = d[1]; });
   var cpt = function (k, defaut) { return plan[k] || defaut || ''; };
   var natPar = {};
   (natures || []).forEach(function (n) { natPar[n.code] = n; });
-  var ligneOp = {};
-  (lignes || []).forEach(function (l) { if (l.guid && Number(l.encaisse)) (ligneOp[l.guid] = ligneOp[l.guid] || []).push(l); });
+  // lignes du suivi : à l'inscription, à l'annulation (signe rétabli : l'écriture entière est inversée plus bas), et suites datées (paiement d'un frais, commission reprise)
+  var ligneOp = {}, ligneAnn = {}, coursOp = {}, coursAnn = {}, suites = [], opDe = {};
+  (lignes || []).forEach(function (l) {
+    if (!l.guid) return;
+    var a = Number(l.encaisse) || Number(l.repris) || 0, c = Number(l.cours0) || 0;
+    if (l.suite) { suites.push(l); return; }
+    var L = l.annul ? ligneAnn : ligneOp, C = l.annul ? coursAnn : coursOp, sg = l.annul ? -1 : 1;
+    if (a) (L[l.guid] = L[l.guid] || []).push({ nature: l.nature, encaisse: sg * a });
+    if (c) C[l.guid] = (C[l.guid] || 0) + sg * c;
+  });
   var compteNature = function (code) {
     var n = natPar[code];
     if (n && n.compte) return String(n.compte);
@@ -1102,10 +1189,21 @@ function agnEcritures(ops, lignes, natures, planTexte, du, au, ctx) {
   var sousRegle = {};
   (ops || []).forEach(function (o) { if (o.ref_guid) sousRegle[o.ref_guid + '|' + o.type] = true; });
   var ecr = [], anomalies = [], tdeb = 0, tcre = 0;
-  var TYPES = { COTISATION: 1, ACOMPTE_CARNET: 1, FRAIS_OUVERTURE: 1, FRAIS_CARNET: 1, FRAIS_LIGNE: 1, REGLEMENT_FRAIS: 1, DEBOURSEMENT: 1, DEPENSE: 1, PRODUIT_DIVERS: 1, ECART_CAISSE: 1, RETRAIT_EPARGNE: 1, INTERET_EPARGNE: 1, CREDIT_CARTE: 1, REMBOURSEMENT_CREDIT: 1, PRET_ACCORD: 1, PRET_RETRAIT: 1, REMBOURSEMENT_PRET: 1, VERSEMENT_PLAN: 1, LIVRAISON_ADOGBE: 1, ABANDON_ADOGBE: 1 };
-  (ops || []).slice().sort(function (a, b) { return String(a.date_terrain).localeCompare(String(b.date_terrain)); }).forEach(function (o) {
-    var j = String(o.date_terrain).slice(0, 10);
-    if (o.statut !== 'VALIDE' || !TYPES[o.type] || j < du || j > au) return;
+  var TYPES = { COTISATION: 1, ACOMPTE_CARNET: 1, FRAIS_OUVERTURE: 1, FRAIS_CARNET: 1, FRAIS_LIGNE: 1, REGLEMENT_FRAIS: 1, DEBOURSEMENT: 1, DEPENSE: 1, PRODUIT_DIVERS: 1, ECART_CAISSE: 1, RETRAIT_EPARGNE: 1, INTERET_EPARGNE: 1, CREDIT_CARTE: 1, REMBOURSEMENT_CREDIT: 1, PRET_ACCORD: 1, PRET_RETRAIT: 1, REMBOURSEMENT_PRET: 1, VERSEMENT_PLAN: 1, LIVRAISON_ADOGBE: 1, ABANDON_ADOGBE: 1, SOLDE_OUVERTURE: 1, ANNULATION: 1 };
+  var depuis = String((ctx && ctx.attente_depuis) || ''), enfants = {};
+  (ops || []).forEach(function (o) { opDe[o.guid] = o; if (depuis && o.ref_guid && agnEstFrais(o.type) && agnComptee(o)) (enfants[o.ref_guid] = enfants[o.ref_guid] || []).push(o); });
+  var poser = function (lg, guid, recu) {
+    var sd = 0, sc = 0; lg.forEach(function (l) { sd += l.debit; sc += l.credit; ecr.push(l); }); tdeb += sd; tcre += sc;
+    if (Math.abs(sd - sc) > 0.005) anomalies.push({ guid: guid, recu: recu, message: 'Écriture déséquilibrée : débit ' + sd + ', crédit ' + sc });
+  };
+  var inverser = function (lg, annul) { if (annul) lg.forEach(function (l) { l.debit = l.debit ? -l.debit : 0; l.credit = l.credit ? -l.credit : 0; l.libelle = 'Annulation : ' + l.libelle; }); };
+  agnEvenements(ops).forEach(function (ev) {
+    var o = ev.o, annul = ev.s < 0, rep = agnReprise(o);
+    // une donnée reprise d'une ancienne application est comptabilisée le jour de sa reprise
+    var j = String(rep && !annul && o.date_serveur ? o.date_serveur : ev.date).slice(0, 10);
+    var neuf = !!depuis && j >= depuis;   // v6.00
+    if (!(TYPES[o.type] || (neuf && o.type === 'CONSTAT_FRAIS') || (o.type === 'REMBOURSEMENT_AVANCE' && (neuf || Number(o.retenue)))) || j < du || j > au) return;
+    var mesLignes = (annul ? ligneAnn : ligneOp)[o.guid] || [], monCours = (annul ? coursAnn : coursOp)[o.guid] || 0;
     var m = Number(o.montant) || 0, piece = o.recu || String(o.guid).slice(0, 12);
     var mm = o.moyen && o.moyen !== 'ESPECES';
     var journal = mm ? 'MM' : (o.caisse ? 'CAI' : 'OD');
@@ -1117,8 +1215,21 @@ function agnEcritures(ops, lignes, natures, planTexte, du, au, ctx) {
       if (!compte) anomalies.push({ guid: o.guid, recu: piece, message: 'Compte non défini pour : ' + libelle });
       lg.push({ date: j, journal: journal, piece: piece, compte: compte, libelle: libelle, debit: deb, credit: cre });
     };
+    if (rep && o.type === 'COTISATION') {   // reprise : l'argent et les commissions de l'ancienne application ne sont pas ceux de l'agence, seul le solde du client entre
+      var cR = { COM_TONTINE: 0, COM_EPARGNE: 0 }; mesLignes.forEach(function (l) { cR[l.nature] += l.encaisse; });
+      var rT = (Number(o.part_tontine) || 0) + (Number(o.dette_tontine) || 0) - cR.COM_TONTINE, rE = (Number(o.part_epargne) || 0) + (Number(o.dette_epargne) || 0) - cR.COM_EPARGNE;
+      journal = 'OD'; var solde = function (compte, v, lib) { ajout(compte, v < 0 ? -v : 0, v > 0 ? v : 0, lib); };
+      solde(cpt('REPRISE'), -(rT + rE), 'Reprise de l\'ancienne application'); solde(cpt('TONTINE'), rT, 'Tontine reprise'); solde(cpt('EPARGNE'), rE, 'Épargne reprise');
+      inverser(lg, annul); poser(lg, o.guid, piece); return;
+    }
     var D = 0, C = 0;
     var suivre = function (deb, cre) { D += deb; C += cre; };
+    if (o.type === 'ANNULATION') {   // v6.03 : après un remboursement de prêt annulé, les suivants couvrent d'autres échéances
+      var corr = 0; mesLignes.forEach(function (l) { corr += l.encaisse; }); if (!corr && !mesLignes.length) return;
+      journal = 'OD'; ajout(cpt('PRET'), corr, 0, 'Capital du prêt : répartition corrigée après annulation');
+      mesLignes.forEach(function (l) { ajout(compteNature(l.nature), 0, l.encaisse, (natPar[l.nature] ? natPar[l.nature].libelle : l.nature) + ' : répartition corrigée après annulation'); });
+      poser(lg, o.guid, piece); return;
+    }
     // trésorerie
     var sens = Number(o.sens) || 0;
     if (sens && (mm || o.caisse)) {
@@ -1128,7 +1239,7 @@ function agnEcritures(ops, lignes, natures, planTexte, du, au, ctx) {
     }
     // produits et charges
     var pe = 0, comE = 0, comT = 0;
-    (ligneOp[o.guid] || []).forEach(function (l) {
+    mesLignes.forEach(function (l) {
       var n = natPar[l.nature], charge = n ? (n.sens === 'CHARGE' || n.sens === 'STOCK') : String(l.nature).indexOf('DEP:') === 0;
       var a = Number(l.encaisse) || 0;
       if (l.nature === 'COM_EPARGNE') comE += a; if (l.nature === 'COM_TONTINE') comT += a;
@@ -1142,7 +1253,30 @@ function agnEcritures(ops, lignes, natures, planTexte, du, au, ctx) {
       ajout(cpt('CREDIT_CARTE'), 0, rcP, 'Crédit retenu au déboursement');
       suivre(0, rcP);
     }
-    if (o.type === 'INTERET_EPARGNE') {
+    var cptO = String(o.compte || '').toUpperCase(), cptC = (String(o.imputation) === 'EPARGNE' || cptO === 'EPARGNE') ? cpt('EPARGNE') : cpt('TONTINE');
+    var signe = function (compteS, debit, lib) { ajout(compteS, debit > 0 ? debit : 0, debit < 0 ? -debit : 0, lib); };
+    // v6.00 : part des frais et retenues pas encore payée par le client (son compte est débité, le produit attend)
+    if (neuf && monCours && String(o.categorie) !== 'CONSTATE' && (o.type === 'DEBOURSEMENT' ? cptO === 'EPARGNE' : agnEstFrais(o.type))) {
+      ajout(cpt('FRAIS_A_ENCAISSER'), 0, monCours, 'Frais à encaisser'); suivre(0, monCours);
+    }
+    if (neuf && o.type === 'CONSTAT_FRAIS') {
+      var mc = String(o.categorie) === 'ANNULE' ? -m : m;
+      signe(cptC, mc, mc > 0 ? 'Frais constaté' : 'Frais constaté annulé'); signe(cpt('FRAIS_A_ENCAISSER'), -mc, 'Frais à encaisser');
+    } else if (o.type === 'REMBOURSEMENT_AVANCE') {
+      ajout(cpt('EPARGNE'), C - D, 0, 'Frais de remboursement d\'avance');   // v6.01
+      if (neuf) { ajout(cpt('EPARGNE'), m, 0, 'Avance remboursée par l\'épargne'); ajout(cpt('TONTINE'), 0, m, 'Avance remboursée par l\'épargne'); }
+    } else if (neuf && agnEstFrais(o.type) && String(o.categorie) === 'CONSTATE') {
+      // frais déjà constaté : le paiement libère l'attente ; s'il est payé à part, l'argent passe par le compte du client
+      if (D) ajout(cptC, 0, D, 'Paiement du frais constaté');
+      ajout(cpt('FRAIS_A_ENCAISSER'), C, 0, 'Frais payé');
+    } else if (neuf && o.type === 'DEBOURSEMENT') {
+      var tot = C - D, dE = (cptO === 'EPARGNE' ? Number(o.retenue) || 0 : 0) + (Number(o.report_dette) || 0) + (Number(o.epargne_restituee) || 0) - (Number(o.dette_epargne) || 0) - (Number(o.tontine_vers_epargne) || 0);
+      signe(cpt('EPARGNE'), dE, 'Mouvement du compte épargne au déboursement'); signe(cpt('TONTINE'), tot - dE, 'Tontine déboursée');
+    } else if (o.type === 'SOLDE_OUVERTURE') {
+      // v6.08 : montant négatif = solde envoyé à l'agence qui reprend le client, écriture inverse de la sienne
+      if (m < 0) { ajout(cpt('EPARGNE'), -m, 0, 'Épargne transférée'); ajout(cpt('REPRISE'), 0, -m, 'Épargne transférée à une autre agence'); }
+      else { ajout(cpt('REPRISE'), m, 0, 'Épargne reprise d\'une autre agence'); ajout(cpt('EPARGNE'), 0, m, 'Épargne reprise'); }
+    } else if (o.type === 'INTERET_EPARGNE') {
       var ret = Number(o.retenue) || 0;
       ajout(compteNature('INTERETS_EPARGNE'), m + ret, 0, 'Intérêts sur dépôts');
       ajout(cpt('EPARGNE'), 0, m, 'Intérêts crédités au client');
@@ -1163,9 +1297,14 @@ function agnEcritures(ops, lignes, natures, planTexte, du, au, ctx) {
           var e = Math.max(0, (Number(o.part_epargne) || 0) - comE + (Number(o.dette_epargne) || 0));
           var reste = Math.max(0, m - (Number(o.part_tontine) || 0) - (Number(o.part_epargne) || 0) - (Number(o.dette_tontine) || 0) - (Number(o.dette_epargne) || 0));
           var ac = (sousRegle[o.guid + '|FRAIS_CARNET'] || sousRegle[o.guid + '|FRAIS_OUVERTURE'] || sousRegle[o.guid + '|FRAIS_LIGNE']) ? Math.min(reste, B) : 0;
+          if (neuf && ac > 0) {   // v6.00 : le versement paie un frais déjà constaté : crédit du compte client, plus d'acompte
+            var kT = 0, kE = 0;
+            (enfants[o.guid] || []).forEach(function (f) { if (String(f.categorie) === 'CONSTATE') { if (String(f.imputation) === 'EPARGNE') kE += Number(f.montant) || 0; else kT += Number(f.montant) || 0; } });
+            kT = Math.min(kT, ac); kE = Math.min(kE, ac - kT); ac -= kT + kE; e += kE;
+          }
           var ee = Math.min(e, B - ac);
           parts.push([cpt('EPARGNE'), ee, 'Compte épargne du client'], [cpt('ACOMPTE_CARNET'), ac, 'Acompte de carnet'], [cpt('TONTINE'), B - ee - ac, 'Compte tontine du client']);
-        } else if (o.type === 'ACOMPTE_CARNET') parts.push([cpt('ACOMPTE_CARNET'), B, 'Acompte de carnet']);
+        } else if (o.type === 'ACOMPTE_CARNET') parts.push(neuf && String(o.categorie) === 'CONSTATE' ? [cpt('TONTINE'), B, 'Acompte sur le carnet constaté'] : [cpt('ACOMPTE_CARNET'), B, 'Acompte de carnet']);
         else if (o.type === 'REMBOURSEMENT_CREDIT') parts.push([cpt('CREDIT_CARTE'), B, 'Remboursement du crédit']);
         else if (o.type === 'REMBOURSEMENT_PRET') parts.push([cpt('PRET'), B, 'Capital du prêt remboursé']);
         else if (o.type === 'VERSEMENT_PLAN') parts.push([cpt('EPARGNE'), B, 'Épargne planifiée du client']);
@@ -1178,16 +1317,30 @@ function agnEcritures(ops, lignes, natures, planTexte, du, au, ctx) {
         else if (o.type === 'PRET_RETRAIT') parts.push([cpt('PRET'), A, 'Prêt remis au client']);
         else if (o.type === 'PRET_ACCORD') parts.push([cpt('PRET'), A, 'Frais de dossier ajoutés au prêt']);
         else if (o.type === 'DEBOURSEMENT') {
-          var rEp = compte === 'EPARGNE' ? Math.min(A, Number(o.retenue) || 0) : 0;
+          var rEp = compte === 'EPARGNE' ? Math.min(A, Math.max(0, (Number(o.retenue) || 0) - monCours)) : 0;
           parts.push([cpt('EPARGNE'), rEp, 'Retenues prises sur l\'épargne'], [cpt('TONTINE'), A - rEp, 'Tontine déboursée']);
         } else if (o.type === 'RETRAIT_EPARGNE') parts.push(o.carte_id && compte === 'TONTINE' ? [cpt('TONTINE'), A, 'Retrait sur le compte tontine'] : [cpt('EPARGNE'), A, 'Retrait d\'épargne']);
         else parts.push([compte === 'EPARGNE' ? cpt('EPARGNE') : cpt('TONTINE'), A, 'Compte du client']);
         parts.forEach(function (x) { ajout(x[0], x[1], 0, x[2]); });
       }
     }
-    lg.forEach(function (l) { tdeb += l.debit; tcre += l.credit; ecr.push(l); });
-    var sd = 0, sc = 0; lg.forEach(function (l) { sd += l.debit; sc += l.credit; });
-    if (Math.abs(sd - sc) > 0.005) anomalies.push({ guid: o.guid, recu: piece, message: 'Écriture déséquilibrée : débit ' + sd + ', crédit ' + sc });
+    // v6.02 : l'annulation reprend l'écriture entière, montants en négatif, à sa propre date
+    inverser(lg, annul);
+    poser(lg, o.guid, piece);
+  });
+  // paiement d'un frais inscrit plus tôt, ou commission reprise après une annulation : le produit bouge ce jour-là
+  suites.forEach(function (l) {
+    var j = String(l.date).slice(0, 10), o = opDe[l.guid] || {}, a = Number(l.encaisse) || Number(l.repris) || 0, com = /^COM_/.test(l.nature);
+    if (j < du || j > au) return;
+    var n = natPar[l.nature], lib = (n ? n.libelle : l.nature) + (com ? (a > 0 ? ' - reprise après annulation' : ' - rendue après annulation') : a > 0 ? ' - payé' : ' - de nouveau dû');
+    var contre = com ? cpt(l.nature === 'COM_EPARGNE' ? 'EPARGNE' : 'TONTINE') : depuis && j >= depuis ? cpt('FRAIS_A_ENCAISSER') : cpt(String(o.compte).toUpperCase() === 'EPARGNE' ? 'EPARGNE' : 'TONTINE');
+    var piece = o.recu || String(l.guid).slice(0, 12), li = function (c, d, k) { return { date: j, journal: 'OD', piece: piece, compte: c, libelle: lib, debit: d, credit: k }; };
+    poser([li(contre, a, 0), li(l.repris ? cpt('REPRISE') : compteNature(l.nature), 0, a)], l.guid, piece);
+  });
+  ecr.sort(function (a, b) { return a.date.localeCompare(b.date); });
+  ((ctx && ctx.reprise) || []).forEach(function (r) {
+    var l = { date: r.date, journal: 'OD', piece: 'REPRISE', compte: r.compte, libelle: 'Passage aux frais à encaisser', debit: r.montant > 0 ? r.montant : 0, credit: r.montant < 0 ? -r.montant : 0 };
+    tdeb += l.debit; tcre += l.credit; ecr.push(l);
   });
   return { ecritures: ecr, anomalies: anomalies, total_debit: Math.round(tdeb * 100) / 100, total_credit: Math.round(tcre * 100) / 100, nb: ecr.length };
 }
@@ -1244,26 +1397,30 @@ function agnPretRepartition(lignes, cumul) {
  * État d'un prêt à une date. p = {lignes, ops:[{date, montant}], auj, pen_mode, pen_valeur, arrondi}.
  * Les paiements couvrent d'abord les pénalités déjà dues, puis les échéances, de la plus ancienne à la plus récente.
  * Une pénalité est due une seule fois par échéance, si elle n'était pas soldée à sa date.
+ * v6.08 : p.exos = [{date, montant}], pénalités exonérées : elles effacent ce qui reste dû ce jour-là.
  */
 function agnPretEtat(p) {
   var lignes = p.lignes, auj = String(p.auj).slice(0, 10);
-  var ops = (p.ops || []).map(function (o) { return { date: String(o.date).slice(0, 10), montant: Number(o.montant) || 0 }; })
-    .sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+  var ops = (p.exos || []).map(function (o) { return { date: String(o.date).slice(0, 10), montant: Number(o.montant) || 0, exo: 1 }; })   // le même jour, avant les paiements : le montant exonéré est ce qui restait dû
+    .concat((p.ops || []).map(function (o) { return { date: String(o.date).slice(0, 10), montant: Number(o.montant) || 0 }; }))
+    .sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : (b.exo || 0) - (a.exo || 0); });
   var totalEch = lignes.reduce(function (t, l) { return t + l.total; }, 0);
   var paidEch = 0, paidPen = 0, penDue = 0, cum = 0, k = 0, penalites = [], excedent = 0;
-  var payer = function (m) {
+  var penExo = 0, payer = function (op) {
+    var m = op.montant;
+    if (op.exo) { var x = Math.min(m, penDue - paidPen); penDue -= x; penExo += x; return; }
     var toPen = Math.min(m, penDue - paidPen); paidPen += toPen;
     var toEch = Math.min(m - toPen, totalEch - paidEch); paidEch += toEch; excedent += m - toPen - toEch;
   };
   lignes.forEach(function (l) {
     cum += l.total;
-    while (k < ops.length && ops[k].date <= l.date) { payer(ops[k].montant); k++; }
+    while (k < ops.length && ops[k].date <= l.date) { payer(ops[k]); k++; }
     if (l.date < auj && paidEch < cum) {
       var pen = agnPretPenalite(l.total, p.pen_mode, p.pen_valeur, p.arrondi);
       if (pen > 0) { penDue += pen; penalites.push({ n: l.n, date: l.date, montant: pen }); }
     }
   });
-  while (k < ops.length && ops[k].date <= auj) { payer(ops[k].montant); k++; }
+  while (k < ops.length && ops[k].date <= auj) { payer(ops[k]); k++; }
   var attendu = 0, retardNb = 0, premiereImpayee = '', c2 = 0;
   lignes.forEach(function (l) {
     c2 += l.total;
@@ -1273,7 +1430,7 @@ function agnPretEtat(p) {
   var retard = Math.max(0, attendu - paidEch);
   var prochaine = null, c3 = 0;
   for (var i = 0; i < lignes.length; i++) { c3 += lignes[i].total; if (c3 > paidEch) { prochaine = { n: lignes[i].n, date: lignes[i].date, a_payer: c3 - paidEch }; break; } }
-  return { paye_echeances: paidEch, paye_penalites: paidPen, penalites_dues: penDue, penalite_restante: penDue - paidPen, penalites: penalites, total_echeances: totalEch,
+  return { paye_echeances: paidEch, paye_penalites: paidPen, penalites_dues: penDue, penalite_restante: penDue - paidPen, penalite_exoneree: penExo, penalites: penalites, total_echeances: totalEch,
     reste_echeances: totalEch - paidEch, reste_du: totalEch - paidEch + (penDue - paidPen), attendu: attendu, retard: retard, nb_retard: retardNb, premiere_impayee: premiereImpayee,
     prochaine: prochaine, excedent: excedent, solde: totalEch - paidEch <= 0 && penDue - paidPen <= 0 };
 }
@@ -1297,7 +1454,7 @@ if (typeof module !== 'undefined' && module.exports) {
     agnDate: agnDate, agnIso: agnIso, agnAjouterJours: agnAjouterJours, agnListe: agnListe, agnTelephone: agnTelephone,
     agnEcheancier: agnEcheancier, agnEtatCarte: agnEtatCarte, agnRepartir: agnRepartir,
     agnMiseValide: agnMiseValide, agnBareme: agnBareme, agnFraisService: agnFraisService, agnPreparerCotisation: agnPreparerCotisation, agnMontant: agnMontant,
-    agnNumeroRecu: agnNumeroRecu, agnCommissionsParOp: agnCommissionsParOp, agnSha256Hex: agnSha256Hex, agnCodeRecu: agnCodeRecu,
+    agnCommissionPrise: agnCommissionPrise, agnCommissionParMois: agnCommissionParMois, agnNumeroRecu: agnNumeroRecu, agnCommissionsParOp: agnCommissionsParOp, agnComptee: agnComptee, agnEvenements: agnEvenements, agnCommissionsJournal: agnCommissionsJournal, agnFraisSurCompte: agnFraisSurCompte, agnSha256Hex: agnSha256Hex, agnCodeRecu: agnCodeRecu,
     agnEstFrais: agnEstFrais, agnTypeFrais: agnTypeFrais, agnFraisNormaliser: agnFraisNormaliser, agnFraisPrelever: agnFraisPrelever, agnQrRecu: agnQrRecu, agnHashMotDePasse: agnHashMotDePasse, agnHashMotDePasseV2: agnHashMotDePasseV2, agnVerifierMotDePasse: agnVerifierMotDePasse, agnSigner: agnSigner, agnCommissionsDetail: agnCommissionsDetail, agnPeriode: agnPeriode,
     agnPeriodePrecedente: agnPeriodePrecedente, agnBilletage: agnBilletage, agnGestionnaire: agnGestionnaire, agnSuivi: agnSuivi,
     agnRetenuesDeboursement: agnRetenuesDeboursement, agnDistance: agnDistance, agnJourSemaine: agnJourSemaine, agnOrdreProche: agnOrdreProche, agnTournee: agnTournee, agnEcritures: agnEcritures, agnPlanComptable: agnPlanComptable, agnBaseInteret: agnBaseInteret, agnInteret: agnInteret, agnScore: agnScore, agnAjouterMois: agnAjouterMois, agnPretEcheancier: agnPretEcheancier, agnPretPenalite: agnPretPenalite, agnPretRepartition: agnPretRepartition, agnPretEtat: agnPretEtat, AGN_SCORE_DEFAUT: AGN_SCORE_DEFAUT, AGN_NATURES_SYSTEME: AGN_NATURES_SYSTEME

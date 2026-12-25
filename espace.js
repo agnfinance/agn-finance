@@ -7,7 +7,7 @@
   let SYMB = 'F', PIN = '', vocal = '', enreg = null;
   const fmt = (n) => String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
   const dateFr = (s) => s ? String(s).slice(0, 10).split('-').reverse().join('/') : '';
-  const LIB = { COTISATION: 'Versement', ACOMPTE_CARNET: 'Acompte carnet', FRAIS_OUVERTURE: 'Frais d\'ouverture', FRAIS_CARNET: 'Frais de carnet', DEBOURSEMENT: 'Déboursement' };
+  const LIB = { COTISATION: 'Versement', ACOMPTE_CARNET: 'Acompte carnet', FRAIS_OUVERTURE: 'Frais d\'ouverture', FRAIS_CARNET: 'Frais de carnet', DEBOURSEMENT: 'Déboursement', COMMISSION: 'Commission' };
   const LIBD = { RETRAIT: 'Retrait', MISE: 'Changement de mise', RESILIATION: 'Résiliation' };
   const LIBS = { EN_ATTENTE: 'en attente', ACCEPTEE: 'acceptée', REFUSEE: 'refusée', EXPIRE: 'expirée' };
   const LIBP = { COTISATION: 'Cotisation', CREDIT: 'Remboursement de crédit', EPARGNE: 'Épargne', ABO_ESPACE: 'Abonnement : mon espace client', ABO_ALERTES: 'Abonnement : alertes WhatsApp', ABO_SMS: 'Abonnement : alertes SMS' };
@@ -38,7 +38,7 @@
     const d = c.detail; if (!d) return '';
     return `<div class="detail-carte" data-d="${esc(c.id)}" hidden>
       ${d.grille ? `<h3>Grille des échéances</h3>${grille(d.grille)}` : ''}
-      ${d.historique ? `<h3>Historique de cette carte</h3><table>${d.historique.map((o) => `<tr><td>${dateFr(o.date)}</td><td>${esc(LIB[o.type] || o.type)}</td><td class="n">${fmt(o.montant)}</td></tr>`).join('') || '<tr><td class="doux">Aucune opération</td></tr>'}</table>` : ''}
+      ${d.historique ? `<h3>Historique de cette carte</h3><table>${d.historique.map((o) => `<tr><td>${dateFr(o.date)}</td><td>${o.annulation ? 'Annulation : ' : ''}${esc(LIB[o.type] || o.type)}</td><td class="n">${fmt(o.montant)}</td></tr>`).join('') || '<tr><td class="doux">Aucune opération</td></tr>'}</table>` : ''}
       ${d.frais_payes !== undefined ? `<div class="ligne"><span>Frais payés</span><b>${fmt(d.frais_payes)} ${SYMB}</b></div>${d.dette_frais ? `<div class="alerte rouge">Dette de frais : ${fmt(d.dette_frais)} ${SYMB}</div>` : ''}` : ''}
       ${d.reste !== undefined ? `<div class="ligne"><span>Reste à cotiser</span><b>${fmt(d.reste)} ${SYMB}</b></div><div class="doux">Fin prévue le ${dateFr(d.date_fin)}</div>` : ''}</div>`;
   }
@@ -66,7 +66,7 @@
         ${a('SOLDES') ? `<div class="ligne"><span>Déjà versé</span><b>${fmt((c.cotise_tontine || 0) + (c.cotise_epargne || 0))} ${SYMB}</b></div>` : ''}
         ${a('CARNET') && c.carnet_numero !== undefined ? `<div class="doux">Carnet ${esc(c.carnet_numero)} : ${c.carnet_frais_paye ? 'soldé' : (c.carnet_acompte ? 'acompte de ' + fmt(c.carnet_acompte) + ' ' + SYMB + ' sur ' + fmt(c.carnet_montant) + ' ' + SYMB : 'frais à payer')}</div>` : ''}
         ${c.detail ? `<button class="btn second" data-voir="${esc(c.id)}">Voir le détail</button>${detail(c)}` : (r.acces && r.acces.detail === 'ABONNEMENT' && c.classe === 'OUVERTES' ? '<div class="doux">Le détail de la carte (grille, historique) est réservé aux abonnés.</div>' : '')}`}</div>`).join('')}
-      ${a('OPERATIONS') && r.operations ? `<h3>Dernières opérations</h3><table>${r.operations.map((o) => `<tr><td>${dateFr(o.date)}</td><td>${esc(LIB[o.type] || o.type)}</td><td class="n">${fmt(o.montant)}</td></tr>`).join('') || '<tr><td class="doux">Aucune opération</td></tr>'}</table>` : ''}
+      ${a('OPERATIONS') && r.operations ? `<h3>Dernières opérations</h3><table>${r.operations.map((o) => `<tr><td>${dateFr(o.date)}</td><td>${o.annulation ? 'Annulation : ' : ''}${esc(LIB[o.type] || o.type)}</td><td class="n">${fmt(o.montant)}</td></tr>`).join('') || '<tr><td class="doux">Aucune opération</td></tr>'}</table>` : ''}
       ${blocPaiement(r.paiement)}
       <h3>Mes demandes</h3>
       ${r.demandes.map((d) => `<div class="carte"><b>${esc(LIBD[d.type] || d.type)}</b>${d.montant ? ' · ' + fmt(d.montant) + ' ' + SYMB : ''} <span class="doux">${dateFr(d.date)}</span>

@@ -85,6 +85,7 @@ td.n, th.n { text-align: right; white-space: nowrap; }
   #impression.f-58 { width: 58mm; }
   #impression.f-80 { width: 80mm; }
   #impression.f-a4 { width: 186mm; }
+  #impression.f-a4l { width: 281mm; }
   #impression .recu { border: 0; width: 100%; margin: 0; padding: 0 2mm; }
   #impression.f-80 .recu { font-size: 14px; }
 }
@@ -126,3 +127,42 @@ td.n, th.n { text-align: right; white-space: nowrap; }
 .pastilles { display: flex; flex-wrap: wrap; gap: 10px; margin: 6px 0 12px; }
 .pastille { width: 44px; height: 44px; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 0 0 1px var(--ligne); padding: 0; }
 .pastille.actif { box-shadow: 0 0 0 3px var(--encre); }
+#pu-bt[hidden] { display: none; }
+
+.frise { list-style: none; margin: 8px 0 0; padding: 0; }
+.frise li { display: flex; gap: 8px; padding: 4px 0; font-size: 14px; }
+.frise-i { width: 18px; text-align: center; flex: none; }
+.frise-fait .frise-i { color: #2e7d32; }
+.frise-en-cours { font-weight: 600; }
+.frise-en-cours .frise-i { color: #e65100; }
+.frise-a-venir { opacity: .45; }
+.frise-stop .frise-i { color: #c62828; }
+.frise-plus { display: inline; }
+.frise-plus summary { display: inline; cursor: pointer; text-decoration: underline; }
+
+/* v5.83 portefeuille imprimé */
+.pf-imp h2 { font-size: 15px; margin: 0 0 4px; }
+.pf-ent, .pf-pied { font-size: 11px; margin: 2px 0 6px; }
+.pf-tab { font-size: 10px; width: 100%; }
+.pf-tab th, .pf-tab td { padding: 2px 4px; }
+.pf-tab thead { display: table-header-group; }
+.pf-tab tr { page-break-inside: avoid; }
+.pf-prod td { background: #eef3ea; font-weight: 700; }
+.pf-sous td { font-weight: 700; background: #f4f4f4; }
+.pf-tab td:last-child { min-width: 28mm; }
+/* v5.83 : pas de pages blanches après le portefeuille (le reste de l'application n'est pas imprimé) */
+@media print { body:has(#impression.f-a4l) > :not(#impression):not(script):not(style) { display: none !important; } }
+.grille-rub{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.grille-rub .rub{text-align:left;cursor:pointer;margin:0}
+.sous-rub{font-size:14px;font-weight:600;margin:14px 4px 4px}
+
+/* v6.00 : relevé client (débit, crédit, solde) ; sur un écran étroit le compte et le numéro de reçu passent sous l'opération */
+.rel-t { width: 100%; border-collapse: collapse; margin: 8px 0; }
+.rel-t .r-n { text-align: right; white-space: nowrap; }
+.rel-t .r-sous { display: none; }
+@media screen and (max-width: 600px) {
+  .rel-t { font-size: 11px; }
+  .rel-t th, .rel-t td { padding: 3px 2px; }
+  .rel-t .r-recu { display: none; }
+  .rel-t .r-sous { display: block; opacity: .7; }
+}

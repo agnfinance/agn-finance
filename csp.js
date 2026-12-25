@@ -17,7 +17,7 @@
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
-    "connect-src 'self' " + cibles.join(' '),
+    "connect-src 'self' https://fcm.googleapis.com https://fcmregistrations.googleapis.com https://firebaseinstallations.googleapis.com " + cibles.join(' '),
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'"

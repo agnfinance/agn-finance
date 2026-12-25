@@ -11,6 +11,9 @@ window.AGN_CONFIG = {
   ],
   indicatif_pays: '229', // pour les liens WhatsApp (Bénin)
   // Politique de sécurité du contenu (CSP) : 'NON' par défaut. Mettre 'OUI' sur une copie d'essai, puis en production après validation.
+  // Notifications push (v5.77) : valeurs PUBLIQUES du projet Firebase (Paramètres du projet > Général > Vos applications > Configuration, et Cloud Messaging > Certificats Web Push).
+  // Laissez vide : « Notifications non configurées ». La clé privée du compte de service, elle, ne va JAMAIS ici : elle se dépose dans le Maître.
+  firebase: { apiKey: '', projectId: '', messagingSenderId: '', appId: '', vapidKey: '' },
   csp_active: 'NON',
   // Autres adresses à autoriser (seulement si l'agence n'est pas sur script.google.com), ex. ['https://mon-serveur.exemple']
   csp_hotes_autorises: []
